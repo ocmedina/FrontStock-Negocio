@@ -18,11 +18,15 @@ export function isNetworkFailure(error: unknown): boolean {
 
 function readableSyncError(error: unknown): string {
   if (!error || typeof error !== "object") return "Error desconocido al sincronizar.";
-  const candidate = error as { code?: string; message?: string };
+  const candidate = error as { code?: string; message?: string; details?: string; hint?: string };
   if (candidate.code === "PGRST202" || /sync_offline_operation.*not found|could not find the function/i.test(candidate.message ?? "")) {
     return "Falta aplicar sql/11_offline_sync.sql en la base de datos antes de sincronizar.";
   }
-  return candidate.message || "Error desconocido al sincronizar.";
+  return [
+    candidate.message,
+    candidate.details,
+    candidate.hint ? `Sugerencia: ${candidate.hint}` : null,
+  ].filter(Boolean).join(" — ") || "Error desconocido al sincronizar.";
 }
 
 export async function submitOfflineOperation(
@@ -59,7 +63,7 @@ export async function submitOfflineOperation(
     return { queued: true };
   }
 
-  throw error;
+  throw new Error(readableSyncError(error));
 }
 
 export async function syncOfflineOperations(userId: string): Promise<void> {

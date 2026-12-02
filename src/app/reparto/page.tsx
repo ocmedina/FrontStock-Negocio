@@ -552,8 +552,46 @@ export default function RepartoPage() {
       setDiscount(0);
       setView("daily"); // Switch to daily view after order
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Error al registrar el pedido", { id: loadingToast });
       console.error("Error creating order:", error);
+      const errorMessage = error instanceof Error ? error.message : "Error al registrar el pedido";
+      const insufficientStockMatch = errorMessage.match(
+        /Stock insuficiente para el producto ([0-9a-f-]{36})/i
+      );
+      const insufficientProductId = insufficientStockMatch?.[1];
+      const insufficientProduct = insufficientProductId
+        ? cart.find((item) => item.id === insufficientProductId)
+        : null;
+
+      if (insufficientProduct && activeBranch) {
+        try {
+          const { data: branchStock, error: stockError } = await (supabase as any)
+            .from("branch_stock")
+            .select("stock")
+            .eq("branch_id", activeBranch.id)
+            .eq("product_id", insufficientProduct.id)
+            .maybeSingle();
+          if (stockError) throw stockError;
+
+          const currentStock = Number(branchStock?.stock ?? 0);
+          setCart((items) =>
+            items.map((item) =>
+              item.id === insufficientProduct.id ? { ...item, stock: currentStock } : item
+            )
+          );
+          toast.error(
+            `No se registró el pedido de "${insufficientProduct.name}". ${errorMessage}. Stock actual en esta pantalla: ${currentStock}; cantidad en el pedido: ${insufficientProduct.quantity}.`,
+            { id: loadingToast, duration: 7000 }
+          );
+        } catch (stockError) {
+          console.error("[Reparto] No se pudo actualizar el stock de la sucursal:", stockError);
+          toast.error(
+            `No se registró el pedido porque el stock de "${insufficientProduct.name}" cambió. Actualiza la cantidad e intenta nuevamente.`,
+            { id: loadingToast, duration: 7000 }
+          );
+        }
+      } else {
+        toast.error(errorMessage, { id: loadingToast });
+      }
     } finally {
       setLoading(false);
     }

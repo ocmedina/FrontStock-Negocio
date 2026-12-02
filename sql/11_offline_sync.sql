@@ -156,10 +156,11 @@ BEGIN
         ) THEN
           SELECT stock INTO v_current_stock
           FROM public.branch_stock
-          WHERE branch_id = v_branch_id AND product_id = v_product_id
-          FOR UPDATE;
+          WHERE branch_id = v_branch_id AND product_id = v_product_id;
           IF COALESCE(v_current_stock, 0) < v_quantity THEN
-            RAISE EXCEPTION 'Stock insuficiente para el producto % al sincronizar el pedido', v_product_id;
+            RAISE EXCEPTION
+              'Stock insuficiente para el producto % en la sucursal %: disponible %, solicitado %',
+              v_product_id, v_branch_id, COALESCE(v_current_stock, 0), v_quantity;
           END IF;
 
           v_gift_quantity := COALESCE((v_item->'promotion'->>'totalGiftQuantity')::INTEGER, 0);
@@ -167,16 +168,14 @@ BEGIN
           IF v_gift_quantity > 0 AND v_gift_product_id IS NOT NULL AND v_gift_product_id <> v_product_id THEN
             SELECT stock INTO v_current_stock
             FROM public.branch_stock
-            WHERE branch_id = v_branch_id AND product_id = v_gift_product_id
-            FOR UPDATE;
+            WHERE branch_id = v_branch_id AND product_id = v_gift_product_id;
             IF COALESCE(v_current_stock, 0) < v_gift_quantity THEN
               RAISE EXCEPTION 'Stock insuficiente para el producto de regalo % al sincronizar el pedido', v_gift_product_id;
             END IF;
           ELSIF v_gift_quantity > 0 THEN
             SELECT stock INTO v_current_stock
             FROM public.branch_stock
-            WHERE branch_id = v_branch_id AND product_id = v_product_id
-            FOR UPDATE;
+            WHERE branch_id = v_branch_id AND product_id = v_product_id;
             IF COALESCE(v_current_stock, 0) < v_quantity + v_gift_quantity THEN
               RAISE EXCEPTION 'Stock insuficiente para las unidades de regalo del producto %', v_product_id;
             END IF;
@@ -185,13 +184,12 @@ BEGIN
       END LOOP;
 
       INSERT INTO public.orders (
-        id, customer_id, profile_id, created_by, branch_id, total_amount, status,
+        id, customer_id, profile_id, branch_id, total_amount, status,
         payment_method, amount_paid, amount_pending, scheduled_delivery_date, created_at
       )
       VALUES (
         v_order_id,
         v_customer_id,
-        v_user_id,
         v_user_id,
         v_branch_id,
         (p_payload->>'total_amount')::NUMERIC,
