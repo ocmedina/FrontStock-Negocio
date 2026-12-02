@@ -369,19 +369,20 @@ export default function OfflineSyncStatus() {
   if (!userId) return null;
 
   return (
-    <div className="fixed bottom-4 left-4 z-[80] max-w-[min(94vw,420px)]">
+    <div className="fixed bottom-[calc(5.5rem_+_env(safe-area-inset-bottom))] left-3 z-[80] max-w-[min(calc(100vw_-_1.5rem),420px)] lg:bottom-4 lg:left-4">
       <button
         type="button"
         onClick={() => setIsOpen((open) => !open)}
-        className={`flex items-center gap-2 rounded-full border px-4 py-2.5 text-sm font-bold shadow-lg ${
+        className={`flex items-center gap-2 rounded-full border p-3 text-sm font-bold shadow-lg sm:px-4 sm:py-2.5 ${
           isOnline
             ? "border-emerald-200 bg-white text-emerald-800 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300"
             : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-300"
         }`}
         aria-expanded={isOpen}
+        aria-label={isOnline ? "Conectado. Abrir opciones del modo offline" : "Sin conexión. Abrir opciones del modo offline"}
       >
         {isOnline ? <FaWifi aria-hidden="true" /> : <FaExclamationTriangle aria-hidden="true" />}
-        {isOnline ? "Conectado" : "Sin conexión"}
+        <span className="hidden sm:inline">{isOnline ? "Conectado" : "Sin conexión"}</span>
         {(counts.pending + counts.review) > 0 && (
           <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-xs text-white">
             {counts.pending + counts.review}
@@ -390,7 +391,7 @@ export default function OfflineSyncStatus() {
       </button>
 
       {isOpen && (
-        <section className="mb-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+        <section className="mb-2 max-h-[calc(100dvh_-_8rem_-_env(safe-area-inset-bottom))] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900 lg:max-h-[80vh]">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="font-bold text-slate-900 dark:text-white">Modo offline</h2>
