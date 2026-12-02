@@ -299,20 +299,22 @@ export default function SalePDFDocument({ sale }: { sale: any }) {
           {(sale.sale_items || []).map((item: any, index: number) => {
             const promo = item.promotion;
             const hasPromo = promo && promo.applied && promo.totalGiftQuantity > 0;
+            const isBulk = item.sale_presentation === "bulk" && Number(item.bulk_weight_grams) > 0;
+            const quantity = isBulk ? Number(item.bulk_weight_grams) / 1000 : item.quantity;
             return (
               <View key={index} style={styles.tableRow}>
                 <View style={styles.tdProduct}>
-                  <Text>{item.products?.name ?? "N/A"}</Text>
+                  <Text>{item.products?.name ?? "N/A"}{isBulk ? " (suelto)" : ""}</Text>
                   {hasPromo && (
                     <Text style={{ fontSize: 7, color: "#047857", fontWeight: "bold", marginTop: 2 }}>
                       +{promo.totalGiftQuantity} regalo (Promoción: Cada {promo.buyQuantity}, regalar {promo.giftQuantityPerPromotion || promo.giftQuantity})
                     </Text>
                   )}
                 </View>
-                <Text style={styles.tdQty}>{item.quantity}</Text>
-                <Text style={styles.tdPrice}>${item.price?.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</Text>
+                <Text style={styles.tdQty}>{quantity.toLocaleString("es-AR", { maximumFractionDigits: 3 })}{isBulk ? " kg" : ""}</Text>
+                <Text style={styles.tdPrice}>${item.price?.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{isBulk ? "/kg" : ""}</Text>
                 <Text style={styles.tdTotal}>
-                  ${(item.price * item.quantity).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ${(item.price * quantity).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </Text>
               </View>
             );

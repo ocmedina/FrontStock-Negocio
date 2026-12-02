@@ -35,9 +35,18 @@ import MassUpdateModal from "./components/MassUpdateModal";
 import BarcodeModal from "./components/BarcodeModal";
 import CustomPricesModal from "./components/CustomPricesModal";
 import { useBranch } from "@/contexts/BranchContext";
+import { loadBranchProducts } from "@/lib/offlineCatalog";
 
 type Product = Database["public"]["Tables"]["products"]["Row"];
+type BranchProductView = Product & { loose_stock_grams?: number };
 const ITEMS_PER_PAGE = 10;
+
+const getAvailableBagEquivalent = (product: BranchProductView) => {
+  const looseInBags = product.sells_by_weight && Number(product.bag_weight_grams) > 0
+    ? Number(product.loose_stock_grams ?? 0) / Number(product.bag_weight_grams)
+    : 0;
+  return Number(product.stock ?? 0) + looseInBags;
+};
 
 const getInitialProductsState = () => {
   if (typeof window === "undefined") return { page: 1, search: "", stock: "all" };
@@ -72,7 +81,7 @@ const getInitialProductsState = () => {
 export default function ProductsPage() {
   const { activeBranch, isLoading: isBranchLoading } = useBranch();
   const searchParams = useSearchParams();
-  const [products, setProducts] = useState<Product[]>([]);
+  const [products, setProducts] = useState<BranchProductView[]>([]);
   const [selectedProducts, setSelectedProducts] = useState<Product[]>([]);
   const [currentPage, setCurrentPage] = useState<number>(() => getInitialProductsState().page);
   const [totalCount, setTotalCount] = useState(0);
@@ -163,30 +172,7 @@ export default function ProductsPage() {
 
   const fetchBranchProducts = async () => {
     if (!activeBranch) return [];
-
-    const [{ data: productData, error: productError }, { data: stockData, error: stockError }] =
-      await Promise.all([
-        supabase.from("products").select("*").eq("is_active", true).order("name", { ascending: true }),
-        (supabase as any)
-          .from("branch_stock")
-          .select("product_id, stock")
-          .eq("branch_id", activeBranch.id),
-      ]);
-
-    if (productError) throw productError;
-    if (stockError) throw stockError;
-
-    const stockByProduct = new Map(
-      (stockData ?? []).map((item: { product_id: string; stock: number | null }) => [
-        item.product_id,
-        Number(item.stock ?? 0),
-      ])
-    );
-
-    return (productData ?? []).map((product) => ({
-      ...product,
-      stock: stockByProduct.get(product.id) ?? 0,
-    })) as Product[];
+    return loadBranchProducts(activeBranch.id);
   };
 
   // Obtener estadísticas de stock de la sucursal activa
@@ -197,9 +183,9 @@ export default function ProductsPage() {
         const productsForBranch = await fetchBranchProducts();
         setStats({
           total: productsForBranch.length,
-          sinStock: productsForBranch.filter((product) => product.stock === 0).length,
-          stockBajo: productsForBranch.filter((product) => product.stock > 0 && product.stock <= 10).length,
-          conStock: productsForBranch.filter((product) => product.stock > 10).length,
+          sinStock: productsForBranch.filter((product) => getAvailableBagEquivalent(product) === 0).length,
+          stockBajo: productsForBranch.filter((product) => getAvailableBagEquivalent(product) > 0 && getAvailableBagEquivalent(product) <= 10).length,
+          conStock: productsForBranch.filter((product) => getAvailableBagEquivalent(product) > 10).length,
         });
       } catch (error) {
         console.error("Error fetching branch stock stats:", error);
@@ -222,11 +208,11 @@ export default function ProductsPage() {
             (product.sku ?? "").toLowerCase().includes(normalizedSearch);
           const matchesStock =
             stockFilter === "sin_stock"
-              ? product.stock === 0
+              ? getAvailableBagEquivalent(product) === 0
               : stockFilter === "stock_bajo"
-                ? product.stock > 0 && product.stock <= 10
+                ? getAvailableBagEquivalent(product) > 0 && getAvailableBagEquivalent(product) <= 10
                 : stockFilter === "con_stock"
-                  ? product.stock > 10
+                  ? getAvailableBagEquivalent(product) > 10
                   : true;
           return matchesSearch && matchesStock;
         });
@@ -293,11 +279,11 @@ export default function ProductsPage() {
           (product.sku ?? "").toLowerCase().includes(normalizedSearch);
         const matchesStock =
           stockFilter === "sin_stock"
-            ? product.stock === 0
+            ? getAvailableBagEquivalent(product) === 0
             : stockFilter === "stock_bajo"
-              ? product.stock > 0 && product.stock <= 10
+              ? getAvailableBagEquivalent(product) > 0 && getAvailableBagEquivalent(product) <= 10
               : stockFilter === "con_stock"
-                ? product.stock > 10
+                ? getAvailableBagEquivalent(product) > 10
                 : true;
         return matchesSearch && matchesStock;
       });
@@ -312,11 +298,12 @@ export default function ProductsPage() {
         Nombre: product.name || "",
         PrecioMinorista: Number(product.price_minorista ?? 0),
         PrecioMayorista: Number(product.price_mayorista ?? 0),
-        Stock: Number(product.stock ?? 0),
+        BolsasCerradas: Number(product.stock ?? 0),
+        SueltoKg: Number(product.loose_stock_grams ?? 0) / 1000,
       }));
 
       const worksheet = XLSX.utils.json_to_sheet(rows, {
-        header: ["SKU", "Nombre", "PrecioMinorista", "PrecioMayorista", "Stock"],
+        header: ["SKU", "Nombre", "PrecioMinorista", "PrecioMayorista", "BolsasCerradas", "SueltoKg"],
       });
       worksheet["!cols"] = [
         { wch: 20 },
@@ -324,6 +311,7 @@ export default function ProductsPage() {
         { wch: 16 },
         { wch: 16 },
         { wch: 10 },
+        { wch: 12 },
       ];
 
       const workbook = XLSX.utils.book_new();
@@ -682,6 +670,11 @@ export default function ProductsPage() {
                           <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
                             {product.name}
                           </span>
+                          {product.sells_by_weight && (
+                            <span className="mt-1 w-fit rounded-md bg-amber-50 px-2 py-0.5 text-[9px] font-bold text-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
+                              Venta por peso · bolsa de {(Number(product.bag_weight_grams) / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} kg
+                            </span>
+                          )}
                           {product.description && (
                             <span className="text-[10px] text-slate-450 dark:text-slate-500 truncate max-w-[280px] mt-0.5">
                               {product.description}
@@ -706,15 +699,22 @@ export default function ProductsPage() {
                       <td className="px-6 py-3.5 whitespace-nowrap">
                         <span
                           className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-3xs font-extrabold border ${
-                            product.stock === 0
+                            getAvailableBagEquivalent(product) === 0
                               ? "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/10 dark:text-rose-400 dark:border-rose-900/50"
-                              : product.stock <= 10
+                              : getAvailableBagEquivalent(product) <= 10
                               ? "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/10 dark:text-amber-400 dark:border-amber-900/50"
                               : "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/10 dark:text-emerald-400 dark:border-emerald-900/50"
                           }`}
                         >
-                          {product.stock === 0 ? "Agotado" : `${product.stock} unidades`}
+                          {getAvailableBagEquivalent(product) === 0
+                            ? "Agotado"
+                            : `${product.stock} bolsas cerradas`}
                         </span>
+                        {product.sells_by_weight && Number(product.loose_stock_grams ?? 0) > 0 && (
+                          <span className="ml-1 inline-flex rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-3xs font-extrabold text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/10 dark:text-amber-400">
+                            {(Number(product.loose_stock_grams) / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} kg sueltos
+                          </span>
+                        )}
                       </td>
                       <td className="px-6 py-3.5 whitespace-nowrap text-right">
                         <ProductActions
@@ -752,6 +752,11 @@ export default function ProductsPage() {
                     <h3 className="text-xs font-bold text-slate-900 dark:text-slate-50 leading-tight">
                       {product.name}
                     </h3>
+                    {product.sells_by_weight && (
+                      <span className="mt-1 inline-block rounded-md bg-amber-50 px-2 py-0.5 text-[9px] font-bold text-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
+                        Venta por peso · bolsa de {(Number(product.bag_weight_grams) / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} kg
+                      </span>
+                    )}
                     <div className="flex items-center gap-1.5 mt-1 font-mono text-[10px] text-slate-500">
                       <span>SKU:</span>
                       <span className="bg-slate-50 dark:bg-slate-950 px-1.5 py-0.5 rounded border">
@@ -786,15 +791,22 @@ export default function ProductsPage() {
                 <div className="flex justify-between items-center pt-2.5 border-t border-slate-100 dark:border-slate-800">
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-3xs font-extrabold border ${
-                      product.stock === 0
+                      getAvailableBagEquivalent(product) === 0
                         ? "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/10"
-                        : product.stock <= 10
+                        : getAvailableBagEquivalent(product) <= 10
                         ? "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/10"
                         : "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/10"
                     }`}
                   >
-                    {product.stock === 0 ? "Agotado" : `Stock: ${product.stock}`}
+                    {getAvailableBagEquivalent(product) === 0
+                      ? "Agotado"
+                      : `${product.stock} bolsas cerradas`}
                   </span>
+                  {product.sells_by_weight && Number(product.loose_stock_grams ?? 0) > 0 && (
+                    <span className="ml-1 inline-flex rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-3xs font-extrabold text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/10 dark:text-amber-400">
+                      {(Number(product.loose_stock_grams) / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} kg sueltos
+                    </span>
+                  )}
                   
                   <ProductActions productId={product.id} userRole={userRole} />
                 </div>

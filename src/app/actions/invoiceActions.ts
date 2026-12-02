@@ -73,7 +73,7 @@ export async function createInvoiceFromSale(
         iva_breakdown,
         observations,
         customers (*),
-        sale_items ( quantity, price, tax_rate_id, subtotal_neto, iva_amount, products ( name, sku ) )
+        sale_items ( quantity, price, sale_presentation, bulk_weight_grams, tax_rate_id, subtotal_neto, iva_amount, products ( name, sku ) )
       `)
       .eq('id', saleId)
       .single();
@@ -127,7 +127,8 @@ export async function createInvoiceFromSale(
         : item.products;
 
       const itemPrice = item.price || 0;
-      const qty = item.quantity || 1;
+      const isBulk = item.sale_presentation === "bulk" && Number(item.bulk_weight_grams) > 0;
+      const qty = isBulk ? Number(item.bulk_weight_grams) / 1000 : item.quantity || 1;
       const totalItemAmount = itemPrice * qty;
 
       let itemNet = totalItemAmount;
@@ -152,9 +153,10 @@ export async function createInvoiceFromSale(
       const round = (num: number) => Math.round((num + Number.EPSILON) * 100) / 100;
 
       return {
-        name: product?.name ?? 'N/A',
+        name: `${product?.name ?? 'N/A'}${isBulk ? ' (suelto)' : ''}`,
         sku: product?.sku ?? 'N/A',
         quantity: qty,
+        unit: isBulk ? 'kg' : 'unid.',
         price: itemPrice,
         tax_rate_id: selectedRate === 10.5 ? 2 : selectedRate === 27 ? 3 : selectedRate === 0 ? 4 : 1,
         subtotal_neto: round(itemNet),
@@ -380,5 +382,4 @@ export async function createDirectInvoice(params: {
     return { success: false, message: 'Error inesperado al crear la factura.' };
   }
 }
-
 

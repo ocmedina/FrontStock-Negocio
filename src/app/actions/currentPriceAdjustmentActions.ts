@@ -62,8 +62,8 @@ export async function getCurrentPriceAdjustmentCandidates(): Promise<{
         .select(`
           id, created_at, customer_id, amount_pending, is_cancelled, branch_id,
           customers(full_name, customer_type),
-          sale_items(id, product_id, quantity, price,
-            products(name, price_minorista, price_mayorista))
+          sale_items(id, product_id, quantity, price, sale_presentation, bulk_weight_grams,
+            products(name, price_minorista, price_mayorista, bag_weight_grams, bulk_price_minorista, bulk_price_mayorista))
         `)
         .gt('amount_pending', 0)
         .eq('branch_id', branchId)
@@ -122,8 +122,18 @@ export async function getCurrentPriceAdjustmentCandidates(): Promise<{
           item.price ?? 0
         );
         const baseline = priorPrices.get(String(item.id)) ?? originalPrice;
-        const currentPrice = getCurrentPrice(product, customerType);
-        return sum + Math.max(0, currentPrice - baseline) * Number(item.quantity || 0);
+        const isBulk = origin === 'sale' &&
+          item.sale_presentation === 'bulk' &&
+          Number(item.bulk_weight_grams) > 0;
+        const currentPrice = isBulk
+          ? Number(customerType === 'mayorista'
+            ? product.bulk_price_mayorista
+            : product.bulk_price_minorista) || 0
+          : getCurrentPrice(product, customerType);
+        const quantity = isBulk
+          ? Number(item.bulk_weight_grams) / 1000
+          : Number(item.quantity || 0);
+        return sum + Math.max(0, currentPrice - baseline) * quantity;
       }, 0) * 100) / 100;
 
       return {
@@ -199,4 +209,3 @@ export async function canApplyCurrentPriceAdjustments(): Promise<boolean> {
     return false;
   }
 }
-

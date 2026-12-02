@@ -427,7 +427,7 @@ export default function InvoicePDFDocument({ invoiceData, settings }: { invoiceD
             return (
               <View key={index} style={styles.tableRow}>
                 <Text style={styles.colProduct}>{item.name ?? 'N/A'}</Text>
-                <Text style={styles.colQty}>{item.quantity}</Text>
+                <Text style={styles.colQty}>{item.quantity} {item.unit ?? 'unid.'}</Text>
                 <Text style={styles.colPrice}>{formatPdfCurrency(unitPrice)}</Text>
                 <Text style={styles.colTotal}>{formatPdfCurrency(subtotal)}</Text>
               </View>

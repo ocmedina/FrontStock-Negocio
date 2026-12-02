@@ -4,6 +4,8 @@ import { supabase } from "@/lib/supabaseClient";
 import toast from "react-hot-toast";
 import { Database } from "@/lib/database.types";
 import { useBranch } from "@/contexts/BranchContext";
+import { loadBranchProducts } from "@/lib/offlineCatalog";
+import { isNetworkFailure } from "@/lib/offlineSync";
 
 type Product = Database["public"]["Tables"]["products"]["Row"];
 
@@ -34,11 +36,27 @@ export default function AddProductModal({
       return;
     }
 
+    let cancelled = false;
     const fetchProducts = async () => {
       setIsSearching(true);
       try {
         if (!activeBranch) {
           setResults([]);
+          return;
+        }
+
+        if (!navigator.onLine) {
+          const products = await loadBranchProducts(activeBranch.id);
+          if (!cancelled) {
+            setResults(
+              products
+                .filter((product) =>
+                  product.name.toLowerCase().includes(query.toLowerCase()) &&
+                  product.stock > 0
+                )
+                .slice(0, 25)
+            );
+          }
           return;
         }
 
@@ -69,7 +87,7 @@ export default function AddProductModal({
         const stockByProduct = new Map(
           (stockData || []).map((row: any) => [row.product_id, Number(row.stock || 0)])
         );
-        setResults(
+        if (!cancelled) setResults(
           (productData || [])
             .filter((product) => stockByProduct.has(product.id))
             .map((product) => ({
@@ -78,14 +96,36 @@ export default function AddProductModal({
             }))
         );
       } catch (error) {
-        toast.error("Error al buscar productos");
+        if (isNetworkFailure(error) && activeBranch) {
+          try {
+            const products = await loadBranchProducts(activeBranch.id);
+            if (!cancelled) {
+              setResults(
+                products
+                  .filter((product) =>
+                    product.name.toLowerCase().includes(query.toLowerCase()) &&
+                    product.stock > 0
+                  )
+                  .slice(0, 25)
+              );
+            }
+            return;
+          } catch (cacheError) {
+            console.error("[AddProductModal] No se pudo recuperar el catálogo local:", cacheError);
+          }
+        }
+        console.error("[AddProductModal] No se pudieron buscar productos:", error);
+        toast.error(error instanceof Error ? error.message : "Error al buscar productos");
       } finally {
-        setIsSearching(false);
+        if (!cancelled) setIsSearching(false);
       }
     };
 
-    const debounce = setTimeout(fetchProducts, 300);
-    return () => clearTimeout(debounce);
+    const debounce = setTimeout(() => void fetchProducts(), 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(debounce);
+    };
   }, [activeBranch, query, isOpen]);
 
   if (!isOpen) return null;

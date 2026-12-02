@@ -1,17 +1,21 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { supabase } from "@/lib/supabaseClient";
 import { Product } from "../types";
 import toast from "react-hot-toast";
 import { FaTimes, FaSearch } from "react-icons/fa";
 import { useBranch } from "@/contexts/BranchContext";
 import { getCustomerProductPrice, isWholesaleCustomer } from "../pricing";
+import { loadBranchProducts } from "@/lib/offlineCatalog";
 
 interface ProductSearchModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelectProduct: (product: Product) => void;
+  onSelectProduct: (
+    product: Product,
+    presentation?: "bag" | "bulk",
+    bulkWeightGrams?: number
+  ) => void;
   customerType?: string | null;
 }
 
@@ -26,8 +30,25 @@ export default function ProductSearchModal({
   const [filteredProducts, setFilteredProducts] = useState<Product[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [presentationFilter, setPresentationFilter] = useState<"all" | "bag" | "bulk">("all");
+  const [bulkProduct, setBulkProduct] = useState<Product | null>(null);
+  const [bulkWeightKg, setBulkWeightKg] = useState("");
   const { activeBranch } = useBranch();
   const isWholesale = isWholesaleCustomer(customerType);
+  const hasBagStock = (product: Product) => Number(product.stock ?? 0) > 0;
+  const hasBulkAvailability = (product: Product) =>
+    Boolean(product.sells_by_weight) &&
+    (Number((product as Product & { loose_stock_grams?: number }).loose_stock_grams ?? 0) > 0 ||
+      hasBagStock(product));
+  const visibleProducts = filteredProducts.filter((product) => {
+    if (presentationFilter === "bag") return hasBagStock(product);
+    if (presentationFilter === "bulk") return hasBulkAvailability(product);
+    return hasBagStock(product) || hasBulkAvailability(product);
+  });
+
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [presentationFilter]);
 
   // Scroll automático al elemento seleccionado cuando cambia el índice
   useEffect(() => {
@@ -51,29 +72,11 @@ export default function ProductSearchModal({
   const loadProducts = async () => {
     setIsLoading(true);
     try {
-      const { data, error } = await supabase
-        .from("products")
-        .select("*")
-        .eq("is_active", true)
-        .order("name");
-
-      if (error) throw error;
-      const { data: stockData } = await (supabase as any)
-        .from("branch_stock")
-        .select("product_id, stock")
-        .eq("branch_id", activeBranch?.id);
-      const branchStockByProduct = new Map<string, number>(
-        (stockData || []).map((item: any) => [
-          item.product_id,
-          Number(item.stock) || 0,
-        ] as [string, number])
-      );
-      const availableProducts = (data || [])
-        .filter((product) => (branchStockByProduct.get(product.id) || 0) > 0)
-        .map((product) => ({
-          ...product,
-          stock: branchStockByProduct.get(product.id) || 0,
-        }));
+      const availableProducts = activeBranch
+        ? (await loadBranchProducts(activeBranch.id)).filter(
+            (product) => hasBagStock(product) || hasBulkAvailability(product)
+          )
+        : [];
       setProducts(availableProducts);
       setFilteredProducts(availableProducts);
     } catch (error) {
@@ -114,25 +117,53 @@ export default function ProductSearchModal({
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
         setSelectedIndex((prev) =>
-          prev < filteredProducts.length - 1 ? prev + 1 : prev
+          prev < visibleProducts.length - 1 ? prev + 1 : prev
         );
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setSelectedIndex((prev) => (prev > 0 ? prev - 1 : prev));
-      } else if (e.key === "Enter" && filteredProducts[selectedIndex]) {
+      } else if (e.key === "Enter" && visibleProducts[selectedIndex]) {
         e.preventDefault();
-        handleSelectProduct(filteredProducts[selectedIndex]);
+        handleSelectProduct(visibleProducts[selectedIndex]);
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, filteredProducts, selectedIndex]);
+  }, [isOpen, visibleProducts, selectedIndex, presentationFilter]);
 
-  const handleSelectProduct = (product: Product) => {
-    onSelectProduct(product);
+  const handleSelectProduct = (
+    product: Product,
+    presentation?: "bag" | "bulk"
+  ) => {
+    const selectedPresentation = presentation ?? (
+      presentationFilter === "bulk" || !hasBagStock(product) ? "bulk" : "bag"
+    );
+    if (selectedPresentation === "bag" && hasBagStock(product)) {
+      onSelectProduct(product, "bag");
+      onClose();
+      toast.success(`✓ ${product.name} agregado`);
+      return;
+    }
+    if (selectedPresentation === "bulk" && hasBulkAvailability(product)) {
+      setBulkProduct(product);
+      setBulkWeightKg("");
+      return;
+    }
+    toast.error("No hay stock disponible en esta presentación.");
+  };
+
+  const confirmBulkSale = () => {
+    const grams = Math.round(Number(bulkWeightKg) * 1000);
+    if (!bulkProduct || !Number.isFinite(grams) || grams <= 0) {
+      toast.error("Ingresa un peso mayor a cero.");
+      return;
+    }
+    onSelectProduct(bulkProduct, "bulk", grams);
     onClose();
-    toast.success(`✓ ${product.name} agregado`);
+    setBulkProduct(null);
+    setBulkWeightKg("");
+    toast.success(`${(grams / 1000).toLocaleString("es-AR")} kg agregado`);
   };
 
   if (!isOpen) return null;
@@ -148,7 +179,7 @@ export default function ProductSearchModal({
                 <FaSearch className="text-purple-200" /> Buscar Productos
               </h2>
               <p className="text-purple-100 text-sm">
-                {filteredProducts.length} productos encontrados
+                {visibleProducts.length} productos encontrados
               </p>
             </div>
             <button
@@ -169,6 +200,26 @@ export default function ProductSearchModal({
               autoFocus
               className="w-full px-5 py-4 rounded-xl text-gray-900 dark:text-slate-50 placeholder-gray-400 focus:outline-none focus:ring-4 focus:ring-white/30 text-lg shadow-lg"
             />
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {([
+              ["all", "Todos"],
+              ["bag", "Bolsas armadas"],
+              ["bulk", "Suelto"],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setPresentationFilter(value)}
+                className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                  presentationFilter === value
+                    ? "bg-white text-indigo-700"
+                    : "bg-white/15 text-white hover:bg-white/25"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
           {/* Atajos de teclado */}
@@ -205,7 +256,7 @@ export default function ProductSearchModal({
                 </div>
               </div>
             </div>
-          ) : filteredProducts.length === 0 ? (
+          ) : visibleProducts.length === 0 ? (
             <div className="flex flex-col justify-center items-center h-64 text-gray-500 dark:text-slate-400">
               <FaSearch className="text-4xl text-gray-300 mb-3" />
               <p className="text-lg font-medium mb-1">
@@ -215,12 +266,11 @@ export default function ProductSearchModal({
             </div>
           ) : (
             <div className="grid gap-3">
-              {filteredProducts.map((product, index) => (
-                <button
+              {visibleProducts.map((product, index) => (
+                <div
                   key={product.id}
                   data-product-index={index}
-                  onClick={() => handleSelectProduct(product)}
-                  className={`p-4 rounded-xl border text-left transition-all duration-200 group ${
+                  className={`p-4 rounded-xl border transition-all duration-200 group ${
                     index === selectedIndex
                       ? "border-purple-500 bg-white dark:bg-slate-800 shadow-md ring-1 ring-purple-500 transform scale-[1.01]"
                       : "border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-purple-300 dark:hover:border-purple-700 hover:shadow-sm dark:hover:bg-slate-800"
@@ -262,16 +312,81 @@ export default function ProductSearchModal({
                             : "text-red-600"
                         }`}
                       >
-                        Stock: {product.stock || 0}
+                        Bolsas cerradas: {product.stock || 0}
                       </div>
+                      {hasBulkAvailability(product) && presentationFilter !== "bag" && (
+                        <div className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                          Suelto: {(Number((product as Product & { loose_stock_grams?: number }).loose_stock_grams ?? 0) / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} kg
+                        </div>
+                      )}
                     </div>
                   </div>
-                </button>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {hasBagStock(product) && presentationFilter !== "bulk" && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectProduct(product, "bag")}
+                        className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700"
+                      >
+                        Agregar bolsa
+                      </button>
+                    )}
+                    {hasBulkAvailability(product) && presentationFilter !== "bag" && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectProduct(product, "bulk")}
+                        className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-600"
+                      >
+                        Suelto · ${Number(isWholesale
+                          ? product.bulk_price_mayorista
+                          : product.bulk_price_minorista
+                        ).toLocaleString("es-AR", { minimumFractionDigits: 2 })}/kg
+                      </button>
+                    )}
+                  </div>
+                </div>
               ))}
             </div>
           )}
         </div>
       </div>
+      {bulkProduct && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-900">
+            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">Venta suelta</h3>
+            <p className="mt-1 text-sm text-slate-500">{bulkProduct.name}</p>
+            <label className="mt-4 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Peso a vender (kg)
+              <input
+                autoFocus
+                type="number"
+                min="0.001"
+                step="0.001"
+                value={bulkWeightKg}
+                onChange={(event) => setBulkWeightKg(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                placeholder="Ej: 0.500"
+              />
+            </label>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBulkProduct(null)}
+                className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={confirmBulkSale}
+                className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-bold text-white hover:bg-amber-700"
+              >
+                Agregar suelto
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

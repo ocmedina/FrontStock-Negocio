@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { useRouter } from "next/navigation";
 import { User, Lock, Eye, EyeOff, ArrowRight } from "lucide-react";
 import toast from "react-hot-toast";
 import MaintenanceBanner from "@/components/MaintenanceBanner";
 import { hasPermission } from "@/lib/permissions";
+import { loadOfflineSnapshot } from "@/lib/offlineStorage";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -14,9 +15,69 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [isOnline, setIsOnline] = useState(true);
+  const [hasSavedSession, setHasSavedSession] = useState(false);
+
+  useEffect(() => {
+    const checkSavedSession = async () => {
+      setIsOnline(navigator.onLine);
+      if (navigator.onLine) {
+        setHasSavedSession(false);
+        return;
+      }
+      const { data, error } = await supabase.auth.getSession();
+      if (error) {
+        console.error("[Login] No se pudo recuperar la sesión local:", error);
+        setHasSavedSession(false);
+        return;
+      }
+      setHasSavedSession(Boolean(data.session));
+    };
+    const handleOnline = () => void checkSavedSession();
+    const handleOffline = () => void checkSavedSession();
+    void checkSavedSession();
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  const continueWithSavedSession = async () => {
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error) throw error;
+      const session = data.session;
+      if (!session) {
+        setHasSavedSession(false);
+        throw new Error("No hay una sesión guardada en este dispositivo. Conectate para iniciar sesión.");
+      }
+
+      const cachedProfile = await loadOfflineSnapshot<{ role?: string } | null>(
+        session.user.id,
+        "profile"
+      );
+      const role = cachedProfile?.role ?? session.user.user_metadata?.role;
+      if (!role) {
+        throw new Error("No hay datos de acceso offline preparados para esta cuenta. Conectate e iniciá sesión antes de trabajar offline.");
+      }
+      window.location.assign(role === "repartidor" ? "/reparto" : "/dashboard/ventas/nueva");
+    } catch (error) {
+      console.error("[Login] No se pudo continuar con la sesión guardada:", error);
+      toast.error(error instanceof Error ? error.message : "No se pudo recuperar la sesión guardada.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!navigator.onLine) {
+      toast.error("Sin conexión no se pueden validar credenciales nuevas. Usá la sesión guardada en este dispositivo.");
+      return;
+    }
     setLoading(true);
 
     try {
@@ -191,7 +252,7 @@ export default function LoginPage() {
             {/* Iniciar sesión submit button */}
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || !isOnline}
               className="w-full flex items-center justify-center gap-2.5 px-4 py-3.5 mt-2 bg-gradient-to-r from-blue-600 via-blue-700 to-indigo-650 text-white text-xs font-black uppercase tracking-wider rounded-xl hover:opacity-95 hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-md shadow-blue-500/5"
             >
               {loading ? (
@@ -204,6 +265,24 @@ export default function LoginPage() {
               )}
             </button>
           </form>
+
+          {!isOnline && (
+            <div className="space-y-3 rounded-xl border border-amber-700/40 bg-amber-950/20 p-4">
+              <p className="text-xs leading-relaxed text-amber-200">
+                Sin conexión no se pueden comprobar contraseñas nuevas. Podés continuar con una sesión que ya se inició en este dispositivo.
+              </p>
+              {hasSavedSession && (
+                <button
+                  type="button"
+                  onClick={() => void continueWithSavedSession()}
+                  disabled={loading}
+                  className="w-full rounded-xl bg-amber-500 px-4 py-3 text-xs font-black uppercase tracking-wider text-slate-950 disabled:opacity-50"
+                >
+                  {loading ? "Recuperando sesión..." : "Continuar con sesión guardada"}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Help Footer */}
           <div className="pt-5 border-t border-slate-800/80 text-center">

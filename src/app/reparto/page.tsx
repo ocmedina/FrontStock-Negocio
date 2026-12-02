@@ -7,6 +7,8 @@ import { User } from "@supabase/supabase-js";
 import { Database } from "@/lib/database.types";
 import { useRouter } from "next/navigation";
 import { useBranch } from "@/contexts/BranchContext";
+import { cacheOfflineSnapshot, loadOfflineSnapshot, saveOfflineSnapshot, toOfflineJson } from "@/lib/offlineStorage";
+import { isNetworkFailure, submitOfflineOperation } from "@/lib/offlineSync";
 
 // Components
 import DeliveryHeader from "./components/DeliveryHeader";
@@ -27,7 +29,9 @@ import OrderDetailsModal from "./components/modals/OrderDetailsModal";
 import EditOrderModal from "./components/modals/EditOrderModal";
 
 // --- Tipos de Datos ---
-type Customer = Database["public"]["Tables"]["customers"]["Row"];
+type Customer = Database["public"]["Tables"]["customers"]["Row"] & {
+  reference?: string | null;
+};
 type Product = Database["public"]["Tables"]["products"]["Row"];
 type CartItem = Product & { quantity: number };
 type Order = {
@@ -41,6 +45,7 @@ type Order = {
   delivery_failure_notes?: string | null;
   scheduled_delivery_date?: string | null;
   status: string;
+  offlinePending?: boolean;
   created_at: string;
   profile_id: string;
   customers: {
@@ -56,6 +61,7 @@ const HISTORY_PAGE_SIZE = 10;
 export default function RepartoPage() {
   const { activeBranch } = useBranch();
   const [view, setView] = useState("new_order");
+  const [isOnline, setIsOnline] = useState(true);
   const [dailyOrders, setDailyOrders] = useState<Order[]>([]);
   const [allOrders, setAllOrders] = useState<Order[]>([]);
   const router = useRouter();
@@ -117,6 +123,21 @@ export default function RepartoPage() {
   // Fetch customers
   const fetchCustomers = useCallback(async () => {
     try {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      const userId = sessionData.session?.user.id;
+      if (!userId) return;
+
+      if (!navigator.onLine) {
+        const cachedCustomers = await loadOfflineSnapshot<Customer[]>(userId, "customers");
+        if (!cachedCustomers) {
+          throw new Error("No hay clientes preparados en este dispositivo. Conectate para actualizar los datos offline.");
+        }
+        setCustomers(cachedCustomers);
+        setSelectedCustomer((current) => current ?? cachedCustomers[0] ?? null);
+        return;
+      }
+
       const { data, error } = await supabase
         .from("customers")
         .select("*")
@@ -127,12 +148,30 @@ export default function RepartoPage() {
 
       if (data) {
         setCustomers(data);
+        await cacheOfflineSnapshot(userId, "customers", data);
         if (data.length > 0 && !selectedCustomer) {
           setSelectedCustomer(data[0]);
         }
       }
-    } catch (error: any) {
-      toast.error("Error al cargar clientes");
+    } catch (error) {
+      if (isNetworkFailure(error)) {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const userId = sessionData.session?.user.id;
+          const cachedCustomers = userId
+            ? await loadOfflineSnapshot<Customer[]>(userId, "customers")
+            : null;
+          if (cachedCustomers) {
+            setCustomers(cachedCustomers);
+            setSelectedCustomer((current) => current ?? cachedCustomers[0] ?? null);
+            return;
+          }
+        } catch (cacheError) {
+          console.error("[Reparto] No se pudo recuperar la copia local de clientes:", cacheError);
+        }
+      }
+      console.error("[Reparto] No se pudieron cargar los clientes:", error);
+      toast.error(error instanceof Error ? error.message : "Error al cargar clientes");
     }
   }, [selectedCustomer]);
 
@@ -142,54 +181,46 @@ export default function RepartoPage() {
       try {
         const dailySelectFields =
           "id, total_amount, status, created_at, scheduled_delivery_date, customer_id, profile_id, amount_paid, amount_pending, payment_method, delivery_failure_reason, delivery_failure_notes, customers(full_name, address, reference)";
-        // Create start and end timestamps for the selected date in Argentina timezone
-        // We assume the date string is YYYY-MM-DD
-        const startDate = `${date}T00:00:00-03:00`;
-
-        // Calculate next day for the upper bound
-        const dateObj = new Date(date);
-        dateObj.setDate(dateObj.getDate() + 1);
-        const nextDay = dateObj.toISOString().split("T")[0];
-        const endDate = `${nextDay}T00:00:00-03:00`;
-
+        const [year, month, day] = date.split("-").map(Number);
+        const nextDay = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
         const from = (page - 1) * DAILY_PAGE_SIZE;
         const to = from + DAILY_PAGE_SIZE - 1;
+        if (!activeBranch) return;
+        const snapshotKey = `deliveryOrders:${activeBranch.id}:${date}`;
+        let allOrdersForDate: Order[];
 
-        const { data, error, count } = await (supabase as any)
-          .from("orders")
-          .select(dailySelectFields, { count: "exact" })
-          // Sin filtro de profile_id: se muestran todos los pedidos del negocio
-          .gte("scheduled_delivery_date", date)
-          .lt("scheduled_delivery_date", nextDay)
-          .eq("branch_id", activeBranch?.id)
-          .order("created_at", { ascending: false })
-          .range(from, to);
+        if (!navigator.onLine) {
+          const cachedOrders = await loadOfflineSnapshot<Order[]>(_userId, snapshotKey);
+          if (!cachedOrders) {
+            throw new Error("No hay una planilla offline preparada para esta fecha. Conectate y esperá la preparación automática.");
+          }
+          allOrdersForDate = cachedOrders;
+        } else {
+          const loadedOrders: Order[] = [];
+          for (let offset = 0; ; offset += 1000) {
+            const { data, error } = await (supabase as any)
+              .from("orders")
+              .select(dailySelectFields)
+              .gte("scheduled_delivery_date", date)
+              .lt("scheduled_delivery_date", nextDay)
+              .eq("branch_id", activeBranch.id)
+              .order("created_at", { ascending: false })
+              .range(offset, offset + 999);
+            if (error) throw error;
+            loadedOrders.push(...((data ?? []) as unknown as Order[]));
+            if (!data || data.length < 1000) break;
+          }
+          allOrdersForDate = loadedOrders;
+          await cacheOfflineSnapshot(_userId, snapshotKey, allOrdersForDate);
+        }
 
-        if (error) throw error;
-        setDailyOrders((data || []) as unknown as Order[]);
-        setDailyTotalCount(count || 0);
-
-        const [pendingRes, deliveredRes] = await Promise.all([
-          supabase
-            .from("orders")
-            .select("id", { count: "exact", head: true })
-            .gte("scheduled_delivery_date", date)
-            .lt("scheduled_delivery_date", nextDay)
-            .eq("branch_id", activeBranch?.id)
-            .eq("status", "pendiente"),
-          supabase
-            .from("orders")
-            .select("id", { count: "exact", head: true })
-            .gte("scheduled_delivery_date", date)
-            .lt("scheduled_delivery_date", nextDay)
-            .eq("branch_id", activeBranch?.id)
-            .eq("status", "entregado"),
-        ]);
-
-        setPendingTotalCount(pendingRes.count || 0);
-        setDeliveredTotalCount(deliveredRes.count || 0);
+        setDailyOrders(allOrdersForDate.slice(from, to + 1));
+        setDailyTotalCount(allOrdersForDate.length);
+        setPendingTotalCount(allOrdersForDate.filter((order) => order.status === "pendiente").length);
+        setDeliveredTotalCount(allOrdersForDate.filter((order) => order.status === "entregado").length);
       } catch (error: any) {
-        toast.error("No se pudo cargar el historial.");
+        console.error("[Reparto] No se pudo cargar la planilla:", error);
+        toast.error(error instanceof Error ? error.message : "No se pudo cargar la planilla.");
       }
     },
     [activeBranch]
@@ -197,6 +228,7 @@ export default function RepartoPage() {
 
   // Fetch all orders history
   const fetchAllOrdersHistory = useCallback(async (_userId: string, page: number, filter: string) => {
+    if (!navigator.onLine) return;
     try {
       const from = (page - 1) * HISTORY_PAGE_SIZE;
       const to = from + HISTORY_PAGE_SIZE - 1;
@@ -245,6 +277,26 @@ export default function RepartoPage() {
   ]);
 
   useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (currentUser && activeBranch) {
+        fetchDailyHistory(currentUser.id, selectedDate, dailyPage);
+        fetchAllOrdersHistory(currentUser.id, historyPage, historyFilter);
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    setIsOnline(navigator.onLine);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [activeBranch, currentUser, dailyPage, fetchAllOrdersHistory, fetchDailyHistory, historyFilter, historyPage, selectedDate]);
+
+  useEffect(() => {
     if (!currentUser || !activeBranch) return;
     fetchDailyHistory(currentUser.id, selectedDate, dailyPage);
   }, [activeBranch, currentUser, selectedDate, dailyPage, fetchDailyHistory]);
@@ -288,6 +340,16 @@ export default function RepartoPage() {
       ordersChannel.unsubscribe();
     };
   }, [currentUser, fetchDailyHistory, fetchAllOrdersHistory, selectedDate]);
+
+  useEffect(() => {
+    const refreshAfterSync = () => {
+      if (!currentUser || !activeBranch || !navigator.onLine) return;
+      fetchDailyHistory(currentUser.id, selectedDate, dailyPage);
+      fetchAllOrdersHistory(currentUser.id, historyPage, historyFilter);
+    };
+    window.addEventListener("frontstock:offline-synced", refreshAfterSync);
+    return () => window.removeEventListener("frontstock:offline-synced", refreshAfterSync);
+  }, [activeBranch, currentUser, dailyPage, fetchAllOrdersHistory, fetchDailyHistory, historyFilter, historyPage, selectedDate]);
 
   // Calculate subtotal and total
   const subTotal = useMemo(() => {
@@ -371,19 +433,6 @@ export default function RepartoPage() {
     [cart]
   );
 
-  // Handle finalize order (Not used in this simplified view but kept for future use if needed, logic is inside NewOrderView potentially or handled by a button there)
-  // Wait, NewOrderView doesn't have a "Finalize" button in the extracted code?
-  // Checking extracted code... NewOrderView only has "Add Product" and "Add Customer".
-  // I missed the "Finalize Order" button in the extraction! I need to add it back or pass it as a prop.
-  // Actually, looking at the original code, there was no "Finalize Order" button visible in the `view === "new_order"` section I extracted?
-  // Let me check the original code again.
-  // Ah, I see. In the original code, there was no explicit "Finalize" button in the `view === "new_order"` block I saw?
-  // Wait, I might have missed it.
-  // Let's re-read the original code around line 2195.
-  // It seems I might have missed the bottom part of the "new_order" view in the extraction or the original file view was truncated?
-  // I will add the "Finalize Order" button to the main page or update NewOrderView.
-  // For now, I'll add the logic here and check where to place the button.
-
   const handleFinalizeOrder = async () => {
     if (!activeBranch) {
       toast.error("Selecciona una sucursal activa antes de crear el pedido");
@@ -401,76 +450,98 @@ export default function RepartoPage() {
     }
 
     setLoading(true);
-    const loadingToast = toast.loading("Guardando pedido...");
+    const loadingToast = toast.loading(
+      navigator.onLine ? "Guardando pedido..." : "Guardando pedido en este dispositivo..."
+    );
 
     try {
-      // 1. Verificar stock actual en tiempo real
-      for (const item of cart) {
-        const { data: productData, error: stockError } = await (supabase as any)
-          .from("branch_stock")
-          .select("stock")
-          .eq("branch_id", activeBranch.id)
-          .eq("product_id", item.id)
-          .single();
-
-        if (stockError)
-          throw new Error(`Error al verificar stock de ${item.name}`);
-
-        if (!productData || item.quantity > productData.stock) {
-          throw new Error(
-            `Stock insuficiente para "${item.name}". Solo quedan ${productData?.stock || 0
-            }.`
-          );
-        }
-      }
-
       const now = new Date();
       const timePart = now.toTimeString().split(" ")[0]; // "HH:MM:SS"
       const createdDateString = `${selectedDate}T${timePart}-03:00`;
-
-      // 2. Crear el pedido
-      const { data: orderData, error: orderError } = await (supabase as any)
-        .from("orders")
-        .insert({
-          customer_id: selectedCustomer.id,
-          profile_id: currentUser.id,
-          branch_id: activeBranch.id,
-          total_amount: total,
-          status: "pendiente",
-          created_at: createdDateString,
-          scheduled_delivery_date: selectedDate,
-        })
-        .select()
-        .single();
-
-      if (orderError) throw orderError;
-
-      // 3. Guardar items del pedido
-      const orderItems = cart.map((item) => ({
-        order_id: orderData.id,
-        product_id: item.id,
-        quantity: item.quantity,
-        price:
-          selectedCustomer.customer_type === "mayorista"
-            ? item.price_mayorista
-            : item.price_minorista,
-      }));
-
-      const { error: itemsError } = await (supabase as any)
-        .from("order_items")
-        .insert(orderItems);
-
-      if (itemsError) {
-        // Rollback: eliminar el pedido creado
-        await (supabase as any).from("orders").delete().eq("id", orderData.id);
-        throw itemsError;
+      const orderId = crypto.randomUUID();
+      const orderPayload = {
+        order_id: orderId,
+        customer_id: selectedCustomer.id,
+        profile_id: currentUser.id,
+        branch_id: activeBranch.id,
+        total_amount: total,
+        status: "pendiente",
+        payment_method: null,
+        amount_paid: 0,
+        amount_pending: total,
+        scheduled_delivery_date: selectedDate,
+        created_at: createdDateString,
+        items: cart.map((item) => ({
+          product_id: item.id,
+          quantity: item.quantity,
+          price:
+            selectedCustomer.customer_type === "mayorista"
+              ? item.price_mayorista
+              : item.price_minorista,
+          promotion: { applied: false },
+        })),
+      };
+      const snapshotKey = `deliveryOrders:${activeBranch.id}:${selectedDate}`;
+      const cachedOrders = !navigator.onLine
+        ? await loadOfflineSnapshot<Order[]>(currentUser.id, snapshotKey)
+        : null;
+      if (!navigator.onLine && !cachedOrders) {
+        throw new Error("No hay una planilla offline preparada para esta fecha. Conectate y esperá la preparación automática.");
       }
+      const submission = await submitOfflineOperation({
+        id: crypto.randomUUID(),
+        userId: currentUser.id,
+        branchId: activeBranch.id,
+        type: "order",
+        payload: toOfflineJson(orderPayload),
+      });
 
-      toast.dismiss(loadingToast);
-      toast.success("¡Pedido registrado exitosamente!");
-
-      // Refrescar datos
-      if (currentUser) {
+      if (submission.queued) {
+        const pendingOrder: Order = {
+          id: orderId,
+          customer_id: selectedCustomer.id,
+          total_amount: total,
+          amount_paid: 0,
+          amount_pending: total,
+          payment_method: null,
+          scheduled_delivery_date: selectedDate,
+          status: "pendiente",
+          offlinePending: true,
+          created_at: createdDateString,
+          profile_id: currentUser.id,
+          customers: {
+            full_name: selectedCustomer.full_name,
+            address: selectedCustomer.address,
+            reference: selectedCustomer.reference,
+          },
+        };
+        let snapshotSaveFailed = false;
+        if (cachedOrders) {
+          try {
+            await saveOfflineSnapshot(currentUser.id, snapshotKey, [
+              pendingOrder,
+              ...cachedOrders,
+            ]);
+          } catch (error) {
+            snapshotSaveFailed = true;
+            console.error("[Reparto] El pedido quedó en cola, pero no se pudo actualizar la planilla local:", error);
+          }
+        }
+        setDailyOrders((previous) => [
+          pendingOrder,
+          ...previous.filter((order) => order.id !== orderId),
+        ].slice(0, DAILY_PAGE_SIZE));
+        setDailyTotalCount((count) => count + 1);
+        setPendingTotalCount((count) => count + 1);
+        toast.success(
+          "Pedido guardado en este dispositivo; se validará y sincronizará al recuperar la conexión.",
+          { id: loadingToast }
+        );
+        if (snapshotSaveFailed) {
+          toast.error("El pedido está en la cola, pero no se pudo actualizar la planilla local. No cierres esta sesión hasta sincronizar.");
+        }
+      } else {
+        toast.success("¡Pedido registrado exitosamente!", { id: loadingToast });
         fetchDailyHistory(currentUser.id, selectedDate, dailyPage);
         fetchAllOrdersHistory(currentUser.id, historyPage, historyFilter);
       }
@@ -480,12 +551,61 @@ export default function RepartoPage() {
       if (customers.length > 0) setSelectedCustomer(customers[0]);
       setDiscount(0);
       setView("daily"); // Switch to daily view after order
-    } catch (error: any) {
-      toast.dismiss(loadingToast);
-      toast.error(error.message || "Error al registrar el pedido");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Error al registrar el pedido", { id: loadingToast });
       console.error("Error creating order:", error);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const updateLocalDelivery = async (
+    orderId: string,
+    changes: Partial<Order>,
+    debtAllocation?: { itemId: string; amount: number }
+  ) => {
+    if (!currentUser || !activeBranch) return;
+    const snapshotKey = `deliveryOrders:${activeBranch.id}:${selectedDate}`;
+    setDailyOrders((previous) =>
+      previous.map((order) => order.id === orderId ? { ...order, ...changes } : order)
+    );
+    setAllOrders((previous) =>
+      previous.map((order) => order.id === orderId ? { ...order, ...changes } : order)
+    );
+    try {
+      const cachedOrders = await loadOfflineSnapshot<Order[]>(currentUser.id, snapshotKey);
+      if (cachedOrders) {
+        const updatedOrders = cachedOrders.map((order) =>
+          order.id === orderId ? { ...order, ...changes } : order
+        );
+        await cacheOfflineSnapshot(
+          currentUser.id,
+          snapshotKey,
+          updatedOrders
+        );
+        setDailyTotalCount(updatedOrders.length);
+        setPendingTotalCount(updatedOrders.filter((order) => order.status === "pendiente").length);
+        setDeliveredTotalCount(updatedOrders.filter((order) => order.status === "entregado").length);
+      }
+      if (debtAllocation) {
+        const debtKey = `deliveryDebtOrders:${activeBranch.id}`;
+        const debtOrders = await loadOfflineSnapshot<
+          Array<{ id: string; customer_id: string; created_at: string; amount_pending: number }>
+        >(currentUser.id, debtKey);
+        if (debtOrders) {
+          await cacheOfflineSnapshot(
+            currentUser.id,
+            debtKey,
+            debtOrders
+              .map((debt) => debt.id === debtAllocation.itemId
+                ? { ...debt, amount_pending: Math.max(0, debt.amount_pending - debtAllocation.amount) }
+                : debt)
+              .filter((debt) => debt.amount_pending > 0)
+          );
+        }
+      }
+    } catch (error) {
+      console.error("[Reparto] No se pudo actualizar la copia local de la planilla:", error);
     }
   };
 
@@ -509,36 +629,46 @@ export default function RepartoPage() {
       return false;
     }
 
-    const total = order.total_amount;
-
     try {
-      if (!activeBranch) {
+      if (!activeBranch || !currentUser) {
         toast.error("Selecciona una sucursal activa.");
         return false;
       }
 
-      const { error } = await supabase.rpc("confirm_delivery_transaction", {
-        p_order_id: orderId,
-        p_branch_id: activeBranch.id,
-        p_amount_paid: amountPaid,
-        p_payment_method: paymentMethod,
-        p_cash: paymentBreakdown?.cash ?? 0,
-        p_transfer: paymentBreakdown?.transfer ?? 0,
-        p_debt_item_id: debtAllocation?.itemId ?? null,
-        p_debt_item_type: debtAllocation?.itemType ?? null,
+      const result = await submitOfflineOperation({
+        id: crypto.randomUUID(),
+        userId: currentUser.id,
+        branchId: activeBranch.id,
+        type: "delivery_confirm",
+        payload: toOfflineJson({
+          order_id: orderId,
+          branch_id: activeBranch.id,
+          amount_paid: amountPaid,
+          payment_method: paymentMethod,
+          cash: paymentBreakdown?.cash ?? 0,
+          transfer: paymentBreakdown?.transfer ?? 0,
+          debt_item_id: debtAllocation?.itemId ?? null,
+          debt_item_type: debtAllocation?.itemType ?? null,
+        }),
       });
-      if (error) throw error;
 
-      toast.success("✅ Pedido marcado como entregado.");
-
-      // Refrescar datos
-      if (currentUser) {
+      if (result.queued) {
+        await updateLocalDelivery(orderId, {
+          status: "entregado",
+          offlinePending: true,
+          amount_paid: debtAllocation ? order.amount_paid : order.amount_paid + amountPaid,
+          amount_pending: debtAllocation ? order.amount_pending : Math.max(0, order.amount_pending - amountPaid),
+          payment_method: paymentMethod,
+        }, debtAllocation ? { itemId: debtAllocation.itemId, amount: amountPaid } : undefined);
+        toast("Entrega y cobro guardados en este dispositivo; pendientes de sincronización.", { icon: "📴" });
+      } else {
+        toast.success("✅ Pedido marcado como entregado.");
         fetchDailyHistory(currentUser.id, selectedDate, dailyPage);
         fetchAllOrdersHistory(currentUser.id, historyPage, historyFilter);
       }
       return true;
     } catch (error: any) {
-      toast.error("Error al marcar el pedido como entregado");
+      toast.error(error instanceof Error ? error.message : "Error al marcar el pedido como entregado");
       console.error(error);
       return false;
     }
@@ -574,30 +704,30 @@ export default function RepartoPage() {
     notes: string
   ): Promise<boolean> => {
     try {
-      const { data: currentOrder, error: checkError } = await supabase
-        .from("orders")
-        .select("status")
-        .eq("id", orderId)
-        .single();
-      if (checkError) throw checkError;
-      if (currentOrder?.status !== "pendiente") {
-        toast.error("Este pedido ya fue procesado.");
-        return false;
-      }
+      if (!activeBranch || !currentUser) throw new Error("No hay sesión o sucursal activa.");
+      const result = await submitOfflineOperation({
+        id: crypto.randomUUID(),
+        userId: currentUser.id,
+        branchId: activeBranch.id,
+        type: "delivery_failed",
+        payload: toOfflineJson({
+          order_id: orderId,
+          branch_id: activeBranch.id,
+          reason,
+          notes,
+        }),
+      });
 
-      const { error } = await (supabase as any)
-        .from("orders")
-        .update({
+      if (result.queued) {
+        await updateLocalDelivery(orderId, {
           status: "no_entregado",
           delivery_failure_reason: reason,
           delivery_failure_notes: notes || null,
-        })
-        .eq("id", orderId)
-        .eq("status", "pendiente");
-      if (error) throw error;
-
-      toast.success("Se registró la entrega como no realizada.");
-      if (currentUser) {
+          offlinePending: true,
+        });
+        toast("Entrega fallida guardada en este dispositivo; pendiente de sincronización.", { icon: "📴" });
+      } else {
+        toast.success("Se registró la entrega como no realizada.");
         fetchDailyHistory(currentUser.id, selectedDate, dailyPage);
         fetchAllOrdersHistory(currentUser.id, historyPage, historyFilter);
       }
@@ -672,6 +802,8 @@ export default function RepartoPage() {
         order={selectedOrderForDelivery}
         onClose={() => setIsDeliveryModalOpen(false)}
         onConfirm={handleConfirmDelivery}
+        userId={currentUser?.id ?? null}
+        branchId={activeBranch?.id ?? null}
       />
       <RemitoModal
         isOpen={isRemitoModalOpen}
@@ -721,6 +853,7 @@ export default function RepartoPage() {
       <DeliveryHeader
         currentUser={currentUser}
         pendingOrdersCount={pendingOrdersCount}
+        isOnline={isOnline}
         view={view}
         setView={setView}
         onLogout={handleLogout}
@@ -744,12 +877,14 @@ export default function RepartoPage() {
             total={total}
             onFinalizeOrder={handleFinalizeOrder}
             loading={loading}
+            isOnline={isOnline}
           />
         </>
       )}
 
       {view === "daily" && (
         <DailyOrdersView
+          isOnline={isOnline}
           dailyOrders={dailyOrders}
           pendingOrdersCount={pendingOrdersCount}
           deliveredOrdersCount={deliveredOrdersCount}

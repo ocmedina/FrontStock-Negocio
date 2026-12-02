@@ -96,8 +96,11 @@ export default function FinancesPage() {
           is_cancelled,
           sale_items (
             quantity,
+            sale_presentation,
+            bulk_weight_grams,
             product:products (
-              cost_price
+              cost_price,
+              bag_weight_grams
             )
           )
         `)
@@ -133,8 +136,17 @@ export default function FinancesPage() {
                 deskSalesData.forEach((sale: any) => {
                     incomeDesk += sale.total_amount || 0;
                     sale.sale_items?.forEach((item: any) => {
-                        const itemCost = item.product?.cost_price || 0;
-                        cost += itemCost * item.quantity;
+                        const bagCost = Number(item.product?.cost_price || 0);
+                        const isBulk = item.sale_presentation === "bulk" &&
+                            Number(item.bulk_weight_grams) > 0 &&
+                            Number(item.product?.bag_weight_grams) > 0;
+                        const quantity = isBulk
+                            ? Number(item.bulk_weight_grams) / 1000
+                            : Number(item.quantity || 0);
+                        const unitCost = isBulk
+                            ? bagCost / (Number(item.product.bag_weight_grams) / 1000)
+                            : bagCost;
+                        cost += unitCost * quantity;
                     });
                 });
             }

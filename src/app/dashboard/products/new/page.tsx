@@ -20,6 +20,9 @@ import {
 } from "react-icons/fa";
 import toast from "react-hot-toast";
 import { useBranch } from "@/contexts/BranchContext";
+import { loadOfflineSnapshot, saveOfflineSnapshot } from "@/lib/offlineStorage";
+import { submitOfflineOperation } from "@/lib/offlineSync";
+import type { BranchProduct } from "@/lib/offlineCatalog";
 
 export default function NewProductPage() {
   const router = useRouter();
@@ -31,6 +34,11 @@ export default function NewProductPage() {
   const [costPrice, setCostPrice] = useState("");
   const [priceMinorista, setPriceMinorista] = useState("");
   const [priceMayorista, setPriceMayorista] = useState("");
+  const [sellsByWeight, setSellsByWeight] = useState(false);
+  const [bagWeightKg, setBagWeightKg] = useState("");
+  const [bulkPriceMinorista, setBulkPriceMinorista] = useState("");
+  const [bulkPriceMayorista, setBulkPriceMayorista] = useState("");
+  const [branchLooseStockKg, setBranchLooseStockKg] = useState<Record<number, string>>({});
   const [stock, setStock] = useState("");
   const [brands, setBrands] = useState<{ id: number; name: string }[]>([]);
   const [categories, setCategories] = useState<{ id: number; name: string }[]>(
@@ -48,24 +56,68 @@ export default function NewProductPage() {
 
   useEffect(() => {
     const fetchData = async () => {
-      const { data: brandsData } = await supabase
-        .from("brands")
-        .select("id, name")
-        .order("name");
-      const { data: categoriesData } = await supabase
-        .from("categories")
-        .select("id, name")
-        .order("name");
-      const { data: productsData } = await supabase
-        .from("products")
-        .select("id, name")
-        .order("name");
+      try {
+        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        const userId = session?.user.id;
+        if (!navigator.onLine) {
+          if (!userId) throw new Error("No hay sesión para cargar los datos offline.");
+          const cached = await loadOfflineSnapshot<{
+            brands: { id: number; name: string }[];
+            categories: { id: number; name: string }[];
+            products: { id: string; name: string }[];
+          }>(userId, "productFormData");
+          if (!cached) throw new Error("No hay datos de productos preparados para trabajar offline.");
+          setBrands(cached.brands);
+          setCategories(cached.categories);
+          setProductList(cached.products);
+          return;
+        }
 
-      if (brandsData) setBrands(brandsData);
-      if (categoriesData) setCategories(categoriesData);
-      if (productsData) setProductList(productsData);
+        const [brandsResult, categoriesResult, productsResult] = await Promise.all([
+          supabase.from("brands").select("id, name").order("name"),
+          supabase.from("categories").select("id, name").order("name"),
+          supabase.from("products").select("id, name").order("name"),
+        ]);
+        if (brandsResult.error) throw brandsResult.error;
+        if (categoriesResult.error) throw categoriesResult.error;
+        if (productsResult.error) throw productsResult.error;
+
+        const formData = {
+          brands: brandsResult.data ?? [],
+          categories: categoriesResult.data ?? [],
+          products: productsResult.data ?? [],
+        };
+        setBrands(formData.brands);
+        setCategories(formData.categories);
+        setProductList(formData.products);
+        if (userId) await saveOfflineSnapshot(userId, "productFormData", formData);
+      } catch (error) {
+        if (!navigator.onLine) {
+          try {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (session?.user.id) {
+              const cached = await loadOfflineSnapshot<{
+                brands: { id: number; name: string }[];
+                categories: { id: number; name: string }[];
+                products: { id: string; name: string }[];
+              }>(session.user.id, "productFormData");
+              if (cached) {
+                setBrands(cached.brands);
+                setCategories(cached.categories);
+                setProductList(cached.products);
+                return;
+              }
+            }
+          } catch (cacheError) {
+            console.error("[NewProductPage] No se pudo recuperar el catálogo offline:", cacheError);
+          }
+        }
+        console.error("[NewProductPage] Error cargando datos auxiliares:", error);
+        toast.error(error instanceof Error ? error.message : "No se pudieron cargar los datos auxiliares.");
+      }
     };
-    fetchData();
+    void fetchData();
   }, []);
 
   useEffect(() => {
@@ -113,6 +165,18 @@ export default function NewProductPage() {
         toast.error("Los valores 'Cada X unidades' y 'Regalar Y unidades' deben ser enteros mayores a 0.");
         return;
       }
+      if (sellsByWeight) {
+        const bagWeight = Number(bagWeightKg);
+        if (!Number.isFinite(bagWeight) || bagWeight <= 0) {
+          toast.error("Indica un peso de bolsa mayor a cero.");
+          return;
+        }
+        if (Number(bulkPriceMinorista) < 0 || !bulkPriceMinorista ||
+            Number(bulkPriceMayorista) < 0 || !bulkPriceMayorista) {
+          toast.error("Indica los precios minorista y mayorista por kg.");
+          return;
+        }
+      }
     }
 
     const promotionPayload = promoEnabled
@@ -129,101 +193,124 @@ export default function NewProductPage() {
           giftProductId: null,
         };
 
-    const loadingToast = toast.loading("Creando producto...");
-
     const totalStock = branches.length > 0
       ? branches.reduce((sum, b) => sum + (Number(branchStocks[b.id]) || 0), 0)
       : parseInt(stock, 10) || 0;
+    const loadingToast = toast.loading("Guardando producto...");
+    try {
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.user.id) throw new Error("No se pudo validar la sesión para guardar el producto.");
 
-    const { data, error } = await supabase.from("products").insert([
-      {
+      const productId = crypto.randomUUID();
+      const branchList = branches.length > 0 ? branches : activeBranch ? [activeBranch] : [];
+      const product = {
+        id: productId,
         sku,
         barcode: barcode || null,
         name,
         cost_price: costPrice ? parseFloat(costPrice) : null,
         price_minorista: parseFloat(priceMinorista),
         price_mayorista: parseFloat(priceMayorista),
+        sells_by_weight: sellsByWeight,
+        bag_weight_grams: sellsByWeight ? Math.round(Number(bagWeightKg) * 1000) : null,
+        bulk_price_minorista: sellsByWeight ? parseFloat(bulkPriceMinorista) : null,
+        bulk_price_mayorista: sellsByWeight ? parseFloat(bulkPriceMayorista) : null,
         stock: totalStock,
-        brand_id: selectedBrand ? parseInt(selectedBrand) : null,
-        category_id: selectedCategory ? parseInt(selectedCategory) : null,
+        brand_id: selectedBrand ? parseInt(selectedBrand, 10) : null,
+        category_id: selectedCategory ? parseInt(selectedCategory, 10) : null,
         promotion: promotionPayload,
-      },
-    ]).select("id").single();
+        is_active: true,
+        created_at: new Date().toISOString(),
+      };
+      const branchStocksPayload = branchList.map((branch) => ({
+        branch_id: branch.id,
+        branch_name: branch.name,
+        stock: Number(branchStocks[branch.id]) || 0,
+        loose_stock_grams: sellsByWeight
+          ? Math.round((Number(branchLooseStockKg[branch.id]) || 0) * 1000)
+          : 0,
+      }));
+      const result = await submitOfflineOperation({
+        id: productId,
+        userId: session.user.id,
+        branchId: activeBranch?.id ?? null,
+        type: "product_create",
+        payload: {
+          profile_id: session.user.id,
+          product,
+          branch_stocks: branchStocksPayload,
+        },
+      });
 
-    if (error) {
-      if (error.code === "23505") {
-        const { data: existingProduct, error: existingError } = await supabase
-          .from("products")
-          .select("id, name")
-          .eq("sku", sku)
-          .maybeSingle();
-
-        if (!existingError && existingProduct) {
-          const branchList = branches.length > 0 ? branches : activeBranch ? [activeBranch] : [];
-          for (const b of branchList) {
-            const qty = Number(branchStocks[b.id]) || 0;
-            if (qty > 0) {
-              await (supabase as any).rpc("increment_branch_stock", {
-                p_branch_id: b.id,
-                p_product_id: existingProduct.id,
-                p_quantity: qty,
-              });
+      if (result.queued) {
+        try {
+          for (const branch of branchList) {
+            const cachedProducts = await loadOfflineSnapshot<BranchProduct[]>(
+              session.user.id,
+              `branchProducts:${branch.id}`
+            );
+            if (cachedProducts) {
+              await saveOfflineSnapshot(session.user.id, `branchProducts:${branch.id}`, [
+                ...cachedProducts,
+                {
+                  ...product,
+                  stock: Number(branchStocks[branch.id]) || 0,
+                  loose_stock_grams: Math.round((Number(branchLooseStockKg[branch.id]) || 0) * 1000),
+                },
+              ]);
             }
           }
-
-          toast.success(
-            `El producto "${existingProduct.name}" ya existía. Se asignó el stock a las sucursales.`,
-            { id: loadingToast }
-          );
-          router.push("/dashboard/products");
-          router.refresh();
-          return;
-        }
-      }
-      toast.error(`Error al crear el producto: ${error.message}`, {
-        id: loadingToast,
-      });
-      console.error(error);
-    } else {
-      const createdProductId = (data as { id: string } | null)?.id;
-      if (createdProductId) {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-
-        const branchList = branches.length > 0 ? branches : activeBranch ? [activeBranch] : [];
-
-        for (const b of branchList) {
-          const qty = Number(branchStocks[b.id]) || 0;
-          await (supabase as any)
-            .from("branch_stock")
-            .upsert(
-              {
-                branch_id: b.id,
-                product_id: createdProductId,
-                stock: qty,
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: "branch_id,product_id" }
-            );
-
-          if (qty > 0) {
-            await (supabase as any).from("stock_movements").insert({
-              product_id: createdProductId,
-              branch_id: b.id,
-              user_id: user?.id || null,
-              movement_type: "stock_inicial",
-              quantity: qty,
-              previous_stock: 0,
-              new_stock: qty,
-              notes: `Stock inicial en ${b.name}`,
+          const cachedAllProducts = await loadOfflineSnapshot<Record<string, unknown>[]>(session.user.id, "products");
+          if (cachedAllProducts) await saveOfflineSnapshot(session.user.id, "products", [...cachedAllProducts, product]);
+          const cachedStocks = await loadOfflineSnapshot<Array<{
+            branch_id: number;
+            product_id: string;
+            stock: number;
+            loose_stock_grams?: number;
+          }>>(session.user.id, "branchStocks");
+          if (cachedStocks) {
+            await saveOfflineSnapshot(session.user.id, "branchStocks", [
+              ...cachedStocks,
+              ...branchStocksPayload.map((row) => ({
+                branch_id: row.branch_id,
+                product_id: productId,
+                stock: row.stock,
+                loose_stock_grams: row.loose_stock_grams,
+              })),
+            ]);
+          }
+          const cachedFormData = await loadOfflineSnapshot<{
+            brands: { id: number; name: string }[];
+            categories: { id: number; name: string }[];
+            products: { id: string; name: string }[];
+          }>(session.user.id, "productFormData");
+          if (cachedFormData) {
+            await saveOfflineSnapshot(session.user.id, "productFormData", {
+              ...cachedFormData,
+              products: [...cachedFormData.products, { id: productId, name }],
             });
           }
+        } catch (cacheError) {
+          console.error("[NewProductPage] No se pudo actualizar la copia local del producto:", cacheError);
+          toast.error("El producto quedó pendiente, pero no se pudo actualizar el catálogo offline.");
         }
+        toast.success("Producto guardado en este dispositivo. Queda pendiente de sincronización.", { id: loadingToast });
+      } else {
+        toast.success("✅ Producto creado exitosamente", { id: loadingToast });
       }
-      toast.success("✅ Producto creado exitosamente", { id: loadingToast });
-      router.push("/dashboard/products");
-      router.refresh();
+
+      if (result.queued) {
+        window.location.assign("/dashboard/products");
+      } else {
+        router.push("/dashboard/products");
+        router.refresh();
+      }
+    } catch (error) {
+      console.error("[NewProductPage] Error guardando producto:", error);
+      toast.error(`No se pudo guardar el producto: ${error instanceof Error ? error.message : "Error desconocido"}`, {
+        id: loadingToast,
+      });
     }
   };
 
@@ -462,6 +549,64 @@ export default function NewProductPage() {
               </div>
             </div>
 
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 dark:border-amber-900/50 dark:bg-amber-950/20">
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+                <input
+                  type="checkbox"
+                  checked={sellsByWeight}
+                  onChange={(e) => setSellsByWeight(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                />
+                Permitir venta suelta por peso
+              </label>
+              <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                El stock cerrado se controla en bolsas; el suelto se guarda en gramos por sucursal.
+              </p>
+              {sellsByWeight && (
+                <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Peso por bolsa (kg) *</label>
+                    <input
+                      type="number"
+                      min="0.001"
+                      step="0.001"
+                      required
+                      value={bagWeightKg}
+                      onChange={(e) => setBagWeightKg(e.target.value)}
+                      placeholder="Ej: 15"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Precio suelto minorista / kg *</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      required
+                      value={bulkPriceMinorista}
+                      onChange={(e) => setBulkPriceMinorista(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Precio suelto mayorista / kg *</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      required
+                      value={bulkPriceMayorista}
+                      onChange={(e) => setBulkPriceMayorista(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* SECCIÓN STOCK INICIAL POR SUCURSAL */}
             <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
@@ -492,6 +637,22 @@ export default function NewProductPage() {
                     placeholder="0"
                     className="w-full px-3.5 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold bg-slate-50/50 dark:bg-slate-950 placeholder:text-slate-400"
                   />
+                  {sellsByWeight && (
+                    <div className="mt-3">
+                      <label className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                        Stock suelto inicial (kg)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.001"
+                        value={branchLooseStockKg[0] ?? ""}
+                        onChange={(e) => setBranchLooseStockKg((prev) => ({ ...prev, 0: e.target.value }))}
+                        placeholder="0"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -536,6 +697,24 @@ export default function NewProductPage() {
                             unidades
                           </span>
                         </div>
+                        {sellsByWeight && (
+                          <div className="mt-3">
+                            <label className="mb-1 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Stock suelto inicial (kg)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.001"
+                              value={branchLooseStockKg[b.id] ?? ""}
+                              onChange={(e) =>
+                                setBranchLooseStockKg((prev) => ({ ...prev, [b.id]: e.target.value }))
+                              }
+                              placeholder="0"
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-900"
+                            />
+                          </div>
+                        )}
                       </div>
                     );
                   })}

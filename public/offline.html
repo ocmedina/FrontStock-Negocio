@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#ffffff">
+    <title>Sin conexión - FrontStock</title>
+    <style>
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; box-sizing: border-box; font: 16px system-ui, sans-serif; color: #172033; background: #f4f6fb; }
+      main { max-width: 520px; padding: 28px; border: 1px solid #dfe4ee; border-radius: 20px; background: white; box-shadow: 0 16px 48px #17203312; }
+      h1 { margin-top: 0; } p { line-height: 1.6; color: #526078; } a { display: inline-block; margin: 8px 8px 0 0; padding: 10px 14px; border-radius: 10px; color: white; background: #4f46e5; text-decoration: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Estás sin conexión</h1>
+      <p>FrontStock puede guardar ventas, pedidos de reparto y cambios de productos pendientes en este dispositivo. Para abrir las pantallas, la app y los datos deben haberse preparado mientras tenías internet.</p>
+      <p>Las operaciones offline no quedan confirmadas hasta que vuelvan a sincronizarse con el servidor.</p>
+      <p>Para entrar sin conexión necesitás una sesión iniciada previamente en este navegador; no se pueden validar credenciales nuevas offline.</p>
+      <a href="/dashboard/ventas/nueva">Nueva venta</a>
+      <a href="/dashboard/pedidos/nuevo">Nuevo pedido</a>
+      <a href="/dashboard/products">Productos</a>
+      <a href="/reparto">Reparto</a>
+      <a href="/login">Acceso con sesión guardada</a>
+      <p><button onclick="location.reload()">Reintentar</button></p>
+    </main>
+  </body>
+</html>

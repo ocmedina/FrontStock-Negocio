@@ -34,8 +34,11 @@ import { useRealtimeProductStock } from "@/hooks/useRealtimeProductStock";
 import { useGlobalBarcodeScanner } from "@/hooks/useGlobalBarcodeScanner";
 import { getTerminalPrinterSettings } from "@/lib/printerSettings";
 import ReferralBadge from "@/components/ReferralBadge";
-import { linkReferral, markReferralDiscountUsed } from "@/app/actions/referralActions";
+import { linkReferral } from "@/app/actions/referralActions";
 import { getCustomerProductPrice, isWholesaleCustomer } from "./pricing";
+import { cacheOfflineSnapshot, loadOfflineSnapshot, toOfflineJson } from "@/lib/offlineStorage";
+import { loadBranchProducts } from "@/lib/offlineCatalog";
+import { submitOfflineOperation } from "@/lib/offlineSync";
 
 function findDefaultCustomer(customers: Customer[]) {
   return (
@@ -119,10 +122,16 @@ export default function NewSalePage() {
       const price =
         item.customPrice !== undefined
           ? item.customPrice
-          : getCustomerProductPrice(item, selectedCustomer?.customer_type);
+          : item.salePresentation === "bulk"
+            ? Number(isWholesaleCustomer(selectedCustomer?.customer_type)
+              ? item.bulk_price_mayorista
+              : item.bulk_price_minorista) || 0
+            : getCustomerProductPrice(item, selectedCustomer?.customer_type);
       return {
         price,
-        quantity: item.quantity,
+        quantity: item.salePresentation === "bulk"
+          ? Number(item.bulkWeightGrams ?? 0) / 1000
+          : item.quantity,
         taxRateVal: item.taxRateVal !== undefined ? item.taxRateVal : 21.00,
         taxRateId: item.taxRateId !== undefined ? item.taxRateId : 1,
       };
@@ -387,44 +396,60 @@ export default function NewSalePage() {
   useEffect(() => {
     async function loadInitialData() {
       try {
-        const { data: customersData, error: customersError } = await supabase
-          .from("customers")
-          .select("*")
-          .eq("is_active", true)
-          .order("full_name");
-
-        if (customersError) throw customersError;
-
-        if (customersData) {
-          setCustomers(customersData);
-          setSelectedCustomer(findDefaultCustomer(customersData));
-        }
-
-        // Cargar proveedores
-        const { data: suppliersData, error: suppliersError } = await supabase
-          .from("suppliers")
-          .select("*")
-          .eq("is_active", true)
-          .order("name");
-
-        if (suppliersError) {
-          console.error("Error cargando proveedores:", suppliersError);
-        } else if (suppliersData) {
-          // Mapear los datos al formato esperado
-          const mappedSuppliers = suppliersData.map((s: any) => ({
-            id: s.id,
-            name: s.name,
-            debt: s.debt || s.balance || s.total_debt || 0,
-          }));
-          setSuppliers(mappedSuppliers);
-        }
-
         const {
           data: { session },
           error: sessionError,
         } = await supabase.auth.getSession();
         if (sessionError) throw sessionError;
         setCurrentUser(session?.user ?? null);
+        const userId = session?.user.id;
+
+        let customersData: Customer[] = [];
+        let suppliersData: Supplier[] = [];
+        try {
+          const [customersResult, suppliersResult] = await Promise.all([
+            supabase
+              .from("customers")
+              .select("*")
+              .eq("is_active", true)
+              .order("full_name"),
+            supabase
+              .from("suppliers")
+              .select("*")
+              .eq("is_active", true)
+              .order("name"),
+          ]);
+          if (customersResult.error) throw customersResult.error;
+          if (suppliersResult.error) throw suppliersResult.error;
+
+          customersData = (customersResult.data ?? []) as Customer[];
+          suppliersData = (suppliersResult.data ?? []).map((supplier: any) => ({
+            id: supplier.id,
+            name: supplier.name,
+            debt: supplier.debt || supplier.balance || supplier.total_debt || 0,
+          }));
+          if (userId) {
+            await Promise.all([
+              cacheOfflineSnapshot(userId, "customers", customersData),
+              cacheOfflineSnapshot(userId, "suppliers", suppliersData),
+            ]);
+          }
+        } catch (dataError) {
+          const canUseCache = !navigator.onLine || dataError instanceof TypeError;
+          if (!userId || !canUseCache) throw dataError;
+          const [cachedCustomers, cachedSuppliers] = await Promise.all([
+            loadOfflineSnapshot<Customer[]>(userId, "customers"),
+            loadOfflineSnapshot<Supplier[]>(userId, "suppliers"),
+          ]);
+          if (!cachedCustomers || !cachedSuppliers) throw dataError;
+          customersData = cachedCustomers;
+          suppliersData = cachedSuppliers;
+          toast("Usando los datos guardados en este dispositivo", { icon: "📴" });
+        }
+
+        setCustomers(customersData);
+        setSelectedCustomer(findDefaultCustomer(customersData));
+        setSuppliers(suppliersData);
 
         // Pre-cargar desde Lista de Precios si existe en sessionStorage
         const storedPriceList = sessionStorage.getItem("load_price_list");
@@ -504,8 +529,15 @@ export default function NewSalePage() {
       const price =
         item.customPrice !== undefined
           ? item.customPrice
-          : getCustomerProductPrice(item, selectedCustomer?.customer_type);
-      return sum + (price * item.quantity);
+          : item.salePresentation === "bulk"
+            ? Number(isWholesaleCustomer(selectedCustomer?.customer_type)
+              ? item.bulk_price_mayorista
+              : item.bulk_price_minorista) || 0
+            : getCustomerProductPrice(item, selectedCustomer?.customer_type);
+      const quantity = item.salePresentation === "bulk"
+        ? Number(item.bulkWeightGrams ?? 0) / 1000
+        : item.quantity;
+      return sum + price * quantity;
     }, 0);
 
     if (referralDiscount && applyReferralDiscount && rawTotal > 0) {
@@ -569,19 +601,48 @@ export default function NewSalePage() {
   };
 
   const handleAddProduct = useCallback(
-    (productToAdd: Product) => {
+    (
+      productToAdd: Product,
+      presentation: "bag" | "bulk" = "bag",
+      bulkWeightGrams?: number
+    ) => {
       if (!selectedCustomer) {
         toast.error("Por favor, selecciona un cliente.");
         return;
       }
 
-      const existingItem = cart.find((item) => item.id === productToAdd.id);
+      if (presentation === "bulk") {
+        if (!productToAdd.sells_by_weight || !bulkWeightGrams || bulkWeightGrams <= 0) {
+          toast.error("El producto no está configurado para venta por peso.");
+          return;
+        }
+        const pricePerKg = Number(isWholesaleCustomer(selectedCustomer.customer_type)
+          ? productToAdd.bulk_price_mayorista
+          : productToAdd.bulk_price_minorista);
+        const bulkItem: CartItem = {
+          ...productToAdd,
+          cartLineId: crypto.randomUUID(),
+          salePresentation: "bulk",
+          bulkWeightGrams,
+          quantity: 1,
+          customPrice: Number.isFinite(pricePerKg) ? pricePerKg : 0,
+          taxRateId: 1,
+          taxRateVal: 21,
+        };
+        setCart([...cart, bulkItem]);
+        toast.success(`${(bulkWeightGrams / 1000).toLocaleString("es-AR")} kg agregado al carrito`);
+        return;
+      }
+
+      const existingItem = cart.find((item) =>
+        item.id === productToAdd.id && item.salePresentation !== "bulk"
+      );
 
       if (existingItem) {
         if (existingItem.quantity < (productToAdd.stock || 0)) {
           setCart(
             cart.map((item) =>
-              item.id === productToAdd.id
+              item === existingItem
                 ? { ...item, quantity: item.quantity + 1 }
                 : item
             )
@@ -592,7 +653,14 @@ export default function NewSalePage() {
         }
       } else {
         if ((productToAdd.stock || 0) > 0) {
-          setCart([...cart, { ...productToAdd, quantity: 1, taxRateId: 1, taxRateVal: 21.00 }]);
+          setCart([...cart, {
+            ...productToAdd,
+            cartLineId: crypto.randomUUID(),
+            salePresentation: "bag",
+            quantity: 1,
+            taxRateId: 1,
+            taxRateVal: 21.00,
+          }]);
           toast.success("Producto agregado al carrito");
         } else {
           toast.error("Este producto no tiene stock.");
@@ -607,57 +675,26 @@ export default function NewSalePage() {
     async (barcode: string) => {
       try {
         const cleanCode = barcode.trim();
-        // 1. Buscar coincidencia exacta por SKU
-        const { data: exactMatch } = await supabase
-          .from("products")
-          .select("*")
-          .eq("sku", cleanCode)
-          .eq("is_active", true)
-          .maybeSingle();
+        if (!activeBranch) return;
+        const branchProducts = await loadBranchProducts(activeBranch.id);
+        const exactMatch = branchProducts.find(
+          (product) => product.sku.toLowerCase() === cleanCode.toLowerCase()
+        );
 
         if (exactMatch) {
-          const { data: branchStock } = await (supabase as any)
-            .from("branch_stock")
-            .select("stock")
-            .eq("branch_id", activeBranch?.id)
-            .eq("product_id", exactMatch.id)
-            .maybeSingle();
-          handleAddProduct({
-            ...exactMatch,
-            stock: Number(branchStock?.stock) || 0,
-          });
+          handleAddProduct(exactMatch);
           toast.success(`✓ ${exactMatch.name} escaneado`, { id: `scan-${cleanCode}` });
           return;
         }
 
-        // 2. Búsqueda secundaria si el código tiene ceros o similitud
-        const { data: similar } = await supabase
-          .from("products")
-          .select("*")
-          .or(`sku.ilike.%${cleanCode}%,name.ilike.%${cleanCode}%`)
-          .eq("is_active", true)
-          .limit(2);
-
-        const similarProducts = similar || [];
-        const { data: branchStocks } = similarProducts.length > 0
-          ? await (supabase as any)
-              .from("branch_stock")
-              .select("product_id, stock")
-              .eq("branch_id", activeBranch?.id)
-              .in("product_id", similarProducts.map((product: any) => product.id))
-          : { data: [] };
-        const branchStockByProduct = new Map<string, number>(
-          (branchStocks || []).map((item: any) => [
-            item.product_id,
-            Number(item.stock) || 0,
-          ] as [string, number])
-        );
-        const availableProducts = similarProducts
-          .map((product: any) => ({
-            ...product,
-            stock: branchStockByProduct.get(product.id) || 0,
-          }))
-          .filter((product: any) => product.stock > 0);
+        const normalizedCode = cleanCode.toLowerCase();
+        const availableProducts = branchProducts
+          .filter((product) =>
+            product.stock > 0 &&
+            (product.sku.toLowerCase().includes(normalizedCode) ||
+              product.name.toLowerCase().includes(normalizedCode))
+          )
+          .slice(0, 2);
 
         if (availableProducts.length === 1) {
           handleAddProduct(availableProducts[0]);
@@ -671,7 +708,7 @@ export default function NewSalePage() {
         console.error("[BarcodeScanner] Error buscando producto:", err);
       }
     },
-    [handleAddProduct]
+    [activeBranch, handleAddProduct]
   );
 
   useGlobalBarcodeScanner({
@@ -688,13 +725,29 @@ export default function NewSalePage() {
           ...tab,
           cart: tab.cart.map((item) => {
             if (item.id === updatedProduct.id) {
-              if (updatedProduct.stock < item.quantity) {
+              const isBulk = item.salePresentation === "bulk";
+              const availableGrams =
+                Number(updatedProduct.loose_stock_grams ?? 0) +
+                updatedProduct.stock * Number(updatedProduct.bag_weight_grams ?? item.bag_weight_grams ?? 0);
+              const isInsufficient = isBulk
+                ? Number(item.bulkWeightGrams ?? 0) > availableGrams
+                : updatedProduct.stock < item.quantity;
+              if (isInsufficient) {
                 toast(
-                  `⚠️ Otra caja acaba de vender "${item.name}". Stock restante: ${updatedProduct.stock}`,
+                  isBulk
+                    ? `⚠️ Otra caja acaba de vender "${item.name}". Stock suelto restante: ${(availableGrams / 1000).toLocaleString("es-AR")} kg`
+                    : `⚠️ Otra caja acaba de vender "${item.name}". Stock restante: ${updatedProduct.stock}`,
                   { icon: "⚠️", id: `stock-warn-${item.id}` }
                 );
               }
-              return { ...item, stock: updatedProduct.stock };
+              return {
+                ...item,
+                stock: updatedProduct.stock,
+                loose_stock_grams: updatedProduct.loose_stock_grams ?? item.loose_stock_grams,
+                bag_weight_grams: updatedProduct.bag_weight_grams ?? item.bag_weight_grams,
+                bulk_price_minorista: updatedProduct.bulk_price_minorista ?? item.bulk_price_minorista,
+                bulk_price_mayorista: updatedProduct.bulk_price_mayorista ?? item.bulk_price_mayorista,
+              };
             }
             return item;
           }),
@@ -714,7 +767,12 @@ export default function NewSalePage() {
   const handleUpdateQuantity = (productId: string, delta: number) => {
     setCart(
       cart.map((item) => {
-        if (item.id === productId) {
+        if ((item.cartLineId ?? item.id) === productId) {
+          if (item.salePresentation === "bulk") {
+            const nextWeight = Number(item.bulkWeightGrams ?? 0) + delta * 100;
+            if (nextWeight <= 0) return item;
+            return { ...item, bulkWeightGrams: nextWeight };
+          }
           const newQuantity = item.quantity + delta;
           if (newQuantity <= 0) return item;
           if (newQuantity > (item.stock || 0)) {
@@ -729,7 +787,7 @@ export default function NewSalePage() {
   };
 
   const handleRemoveFromCart = (productId: string) => {
-    setCart(cart.filter((item) => item.id !== productId));
+    setCart(cart.filter((item) => (item.cartLineId ?? item.id) !== productId));
     toast.success("Producto eliminado");
   };
 
@@ -737,7 +795,7 @@ export default function NewSalePage() {
     if (newPrice === "") {
       setCart(
         cart.map((item) =>
-          item.id === productId ? { ...item, customPrice: 0 } : item
+          (item.cartLineId ?? item.id) === productId ? { ...item, customPrice: 0 } : item
         )
       );
       return;
@@ -748,7 +806,7 @@ export default function NewSalePage() {
 
     setCart(
       cart.map((item) =>
-        item.id === productId ? { ...item, customPrice: priceValue } : item
+        (item.cartLineId ?? item.id) === productId ? { ...item, customPrice: priceValue } : item
       )
     );
   };
@@ -756,7 +814,7 @@ export default function NewSalePage() {
   const handleUpdateTaxRate = (productId: string, taxRateId: number, taxRateVal: number) => {
     setCart(
       cart.map((item) =>
-        item.id === productId ? { ...item, taxRateId, taxRateVal } : item
+        (item.cartLineId ?? item.id) === productId ? { ...item, taxRateId, taxRateVal } : item
       )
     );
   };
@@ -787,12 +845,23 @@ export default function NewSalePage() {
 
     // Validar stock disponible considerando unidades vendidas + unidades de regalo por promoción
     for (const item of cart) {
-      const isSuelto =
+      const isLegacyLooseProduct =
         item.name.toLowerCase().includes("alimento suelto") ||
         item.name.toLowerCase().includes("alimento a granel") ||
         ["SUELTO", "GRANEL"].includes(item.sku?.toUpperCase() || "");
 
-      if (!isSuelto) {
+      if (item.salePresentation === "bulk") {
+        const availableGrams =
+          Number(item.loose_stock_grams ?? 0) +
+          Number(item.stock ?? 0) * Number(item.bag_weight_grams ?? 0);
+        if (Number(item.bulkWeightGrams ?? 0) > availableGrams) {
+          toast.error(
+            `⚠️ Stock suelto insuficiente para "${item.name}". Disponible: ${(availableGrams / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} kg.`
+          );
+          setLoading(false);
+          return;
+        }
+      } else if (!isLegacyLooseProduct) {
         const promo = getAppliedPromotion(item.quantity, item);
         const giftQty = promo?.totalGiftQuantity || 0;
 
@@ -831,20 +900,30 @@ export default function NewSalePage() {
         const itemPrice =
           item.customPrice !== undefined
             ? item.customPrice
-            : getCustomerProductPrice(item, selectedCustomer?.customer_type);
+            : item.salePresentation === "bulk"
+              ? Number(isWholesaleCustomer(selectedCustomer?.customer_type)
+                ? item.bulk_price_mayorista
+                : item.bulk_price_minorista) || 0
+              : getCustomerProductPrice(item, selectedCustomer?.customer_type);
                
-        const qty = item.quantity;
+        const isBulk = item.salePresentation === "bulk";
+        const qty = isBulk ? 1 : item.quantity;
+        const quantityForPrice = isBulk
+          ? Number(item.bulkWeightGrams ?? 0) / 1000
+          : qty;
         const round = (num: number) => Math.round((num + Number.EPSILON) * 100) / 100;
-        const appliedPromo = getAppliedPromotion(qty, item);
+        const appliedPromo = isBulk ? null : getAppliedPromotion(qty, item);
         
         return {
           product_id: item.id,
           quantity: qty,
+          sale_presentation: item.salePresentation ?? "bag",
+          bulk_weight_grams: isBulk ? item.bulkWeightGrams : null,
           price: itemPrice,
           tax_rate_id: 1, // default tax rate ID
-          subtotal_neto: round(itemPrice * qty),
+          subtotal_neto: round(itemPrice * quantityForPrice),
           iva_amount: 0,
-          promotion: appliedPromo || { applied: false }
+          promotion: appliedPromo || { applied: false },
         };
       });
 
@@ -857,9 +936,8 @@ export default function NewSalePage() {
             .filter((pm) => pm.amount > 0)
         : [];
 
-      const { data: txData, error: txError } = await supabase.rpc(
-        "finalize_sale_transaction",
-        {
+      const requestId = crypto.randomUUID();
+      const salePayload = {
           p_customer_id: selectedCustomer.id,
           p_profile_id: currentUser.id,
           p_total_amount: total,
@@ -880,37 +958,38 @@ export default function NewSalePage() {
           p_iva_breakdown: [],
           p_register_id: activeRegister?.id || null,
           p_branch_id: activeBranch?.id || null,
-        }
-      );
+          ...(referralDiscount && applyReferralDiscount
+            ? {
+                referral_discount_id: referralDiscount.id,
+                referral_discount_role: referralDiscount.role,
+              }
+            : {}),
+      };
+      const submission = await submitOfflineOperation({
+        id: requestId,
+        userId: currentUser.id,
+        branchId: activeBranch?.id ?? null,
+        type: "sale",
+        payload: toOfflineJson(salePayload),
+      });
 
-      if (txError) throw txError;
-
-      const txResult = (txData || {}) as {
+      const txResult = (submission.data || {}) as {
         sale_id?: string;
         new_supplier_debt?: number | null;
       };
 
       const newSupplierDebt = txResult.new_supplier_debt;
 
-      // Si se aplicó un descuento de referido, marcarlo como utilizado
-      if (txResult.sale_id && referralDiscount && applyReferralDiscount) {
-        const referralResult = await markReferralDiscountUsed(
-          referralDiscount.id,
-          referralDiscount.role,
-          txResult.sale_id
-        );
-        if (!referralResult.success) {
-          toast.error(
-            `La venta se registró, pero no se pudo consumir el descuento: ${referralResult.error}`
-          );
-        }
+      if (referralDiscount && applyReferralDiscount) {
         setReferralDiscount(null);
       }
 
       // No longer auto-generating background invoices from Nueva Venta.
       // Generation is managed manually from the Invoices registry page.
 
-      if (payToSupplier && selectedSupplierId && paid > 0 && newSupplierDebt !== undefined && newSupplierDebt !== null) {
+      if (submission.queued) {
+        toast.success("Venta guardada en este dispositivo. Queda pendiente de sincronización y validación de stock.");
+      } else if (payToSupplier && selectedSupplierId && paid > 0 && newSupplierDebt !== undefined && newSupplierDebt !== null) {
         if (newSupplierDebt > 0) {
           toast.success(
             `¡Venta registrada! Pagado ${formatCurrency(
@@ -1124,7 +1203,7 @@ export default function NewSalePage() {
                 <span className="hidden sm:inline">Comandera</span>
               </button>
               <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-                Productos: {cart.reduce((acc, item) => acc + item.quantity, 0)}
+                Líneas: {cart.length}
               </span>
               <span className="px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
                 Total: {formatCurrency(total)}
@@ -1345,8 +1424,8 @@ export default function NewSalePage() {
               <div className="p-6">
                 <div className="space-y-4 mb-8">
                   <div className="flex justify-between items-center text-sm text-gray-600 dark:text-slate-300">
-                    <span>Productos</span>
-                    <span>{cart.reduce((acc, item) => acc + item.quantity, 0)}</span>
+                    <span>Líneas</span>
+                    <span>{cart.length}</span>
                   </div>
 
                   {referralDiscount && applyReferralDiscount && (
@@ -1396,7 +1475,7 @@ export default function NewSalePage() {
         onConfirm={handleFinalizeSale}
         total={total}
         customerName={selectedCustomer?.full_name || "Cliente"}
-        cartItemsCount={cart.reduce((acc, item) => acc + item.quantity, 0)}
+        cartItemsCount={cart.length}
         paymentMethod={paymentMethod}
         setPaymentMethod={setPaymentMethod}
         amountPaid={amountPaid}

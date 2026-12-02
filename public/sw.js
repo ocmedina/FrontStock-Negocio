@@ -1,1 +1,77 @@
-if(!self.define){let e,s={};const a=(a,c)=>(a=new URL(a+".js",c).href,s[a]||new Promise(s=>{if("document"in self){const e=document.createElement("script");e.src=a,e.onload=s,document.head.appendChild(e)}else e=a,importScripts(a),s()}).then(()=>{let e=s[a];if(!e)throw new Error(`Module ${a} didn’t register its module`);return e}));self.define=(c,n)=>{const i=e||("document"in self?document.currentScript.src:"")||location.href;if(s[i])return;let t={};const d=e=>a(e,i),r={module:{uri:i},exports:t,require:d};s[i]=Promise.all(c.map(e=>r[e]||d(e))).then(e=>(n(...e),t))}}define(["./workbox-4754cb34"],function(e){"use strict";importScripts(),self.skipWaiting(),e.clientsClaim(),e.precacheAndRoute([{url:"/_next/app-build-manifest.json",revision:"5b02b6abfe2260fee5cd6251c5f4dce0"},{url:"/_next/static/UoBW4ZiWmL1bPzYB5ZxWc/_buildManifest.js",revision:"35ed8630487e3aaf8ada165d1d686851"},{url:"/_next/static/UoBW4ZiWmL1bPzYB5ZxWc/_ssgManifest.js",revision:"b6652df95db52feb4daf4eca35380933"},{url:"/_next/static/chunks/11390db7-1a658ab61a74eda7.js",revision:"1a658ab61a74eda7"},{url:"/_next/static/chunks/1255-ad92d48e3e7ce61a.js",revision:"ad92d48e3e7ce61a"},{url:"/_next/static/chunks/1646.a93085a0445ba909.js",revision:"a93085a0445ba909"},{url:"/_next/static/chunks/1670-b4663b117227cc07.js",revision:"b4663b117227cc07"},{url:"/_next/static/chunks/2170a4aa-ec77d2b4930606fb.js",revision:"ec77d2b4930606fb"},{url:"/_next/static/chunks/2619-04bc32f026a0d946.js",revision:"04bc32f026a0d946"},{url:"/_next/static/chunks/2663-86d33956afe5c819.js",revision:"86d33956afe5c819"},{url:"/_next/static/chunks/4665-c1b05957057edb6f.js",revision:"c1b05957057edb6f"},{url:"/_next/static/chunks/477.774402e8f989c580.js",revision:"774402e8f989c580"},{url:"/_next/static/chunks/4bd1b696-100b9d70ed4e49c1.js",revision:"100b9d70ed4e49c1"},{url:"/_next/static/chunks/5139.e4ff9cc3669129ed.js",revision:"e4ff9cc3669129ed"},{url:"/_next/static/chunks/5911.ba8d6260d2947a11.js",revision:"ba8d6260d2947a11"},{url:"/_next/static/chunks/66ec4792-744aec5f0fd6fe02.js",revision:"744aec5f0fd6fe02"},{url:"/_next/static/chunks/7064611b-fd15d9bba16db310.js",revision:"fd15d9bba16db310"},{url:"/_next/static/chunks/7152-3a9f1a5084bd507e.js",revision:"3a9f1a5084bd507e"},{url:"/_next/static/chunks/7280.a0826a6b64f647bb.js",revision:"a0826a6b64f647bb"},{url:"/_next/static/chunks/821-09fb7c6271b2e493.js",revision:"09fb7c6271b2e493"},{url:"/_next/static/chunks/8760-ea2ef6a89c8b9292.js",revision:"ea2ef6a89c8b9292"},{url:"/_next/static/chunks/8e1d74a4-d921f3ee4528c4ac.js",revision:"d921f3ee4528c4ac"},{url:"/_next/static/chunks/app/_not-found/page-cd1172026b9b4a19.js",revision:"cd1172026b9b4a19"},{url:"/_next/static/chunks/app/dashboard/clientes/%5Bid%5D/page-2030f4cec67a9ca9.js",revision:"2030f4cec67a9ca9"},{url:"/_next/static/chunks/app/dashboard/clientes/edit/%5Bid%5D/page-900ad74dd77537f8.js",revision:"900ad74dd77537f8"},{url:"/_next/static/chunks/app/dashboard/clientes/new/page-d40bce17bead644b.js",revision:"d40bce17bead644b"},{url:"/_next/static/chunks/app/dashboard/clientes/page-544815b82a804dbd.js",revision:"544815b82a804dbd"},{url:"/_next/static/chunks/app/dashboard/compras/nueva/page-721799e5da259042.js",revision:"721799e5da259042"},{url:"/_next/static/chunks/app/dashboard/configuracion/page-c995f6a43eb55788.js",revision:"c995f6a43eb55788"},{url:"/_next/static/chunks/app/dashboard/debug/page-277feb3647490dc4.js",revision:"277feb3647490dc4"},{url:"/_next/static/chunks/app/dashboard/facturas/page-2495548e0c440dc6.js",revision:"2495548e0c440dc6"},{url:"/_next/static/chunks/app/dashboard/graficos/page-e2c3775e9245cc21.js",revision:"e2c3775e9245cc21"},{url:"/_next/static/chunks/app/dashboard/layout-760aacb86f3e7144.js",revision:"760aacb86f3e7144"},{url:"/_next/static/chunks/app/dashboard/page-63ca155c5453972e.js",revision:"63ca155c5453972e"},{url:"/_next/static/chunks/app/dashboard/pedidos/%5Bid%5D/page-cf64c8c5c2d205da.js",revision:"cf64c8c5c2d205da"},{url:"/_next/static/chunks/app/dashboard/pedidos/edit/%5Bid%5D/page-e52be828823cad8a.js",revision:"e52be828823cad8a"},{url:"/_next/static/chunks/app/dashboard/pedidos/nuevo/page-f9dd368bbeeb20f7.js",revision:"f9dd368bbeeb20f7"},{url:"/_next/static/chunks/app/dashboard/pedidos/page-2ca0f363ac3f5f4d.js",revision:"2ca0f363ac3f5f4d"},{url:"/_next/static/chunks/app/dashboard/products/edit/%5Bid%5D/page-dafceaf8f367ddfe.js",revision:"dafceaf8f367ddfe"},{url:"/_next/static/chunks/app/dashboard/products/importar/page-4844663e198218f6.js",revision:"4844663e198218f6"},{url:"/_next/static/chunks/app/dashboard/products/new/page-d11d4acdaeb11d77.js",revision:"d11d4acdaeb11d77"},{url:"/_next/static/chunks/app/dashboard/products/page-c642f0c84c56788d.js",revision:"c642f0c84c56788d"},{url:"/_next/static/chunks/app/dashboard/proveedores/%5Bid%5D/page-2aa0e6afd70efa90.js",revision:"2aa0e6afd70efa90"},{url:"/_next/static/chunks/app/dashboard/proveedores/edit/%5Bid%5D/page-561c0ce5bdaee9fb.js",revision:"561c0ce5bdaee9fb"},{url:"/_next/static/chunks/app/dashboard/proveedores/nuevo/page-657ad999861ff8e1.js",revision:"657ad999861ff8e1"},{url:"/_next/static/chunks/app/dashboard/proveedores/page-63bec9f6806d231a.js",revision:"63bec9f6806d231a"},{url:"/_next/static/chunks/app/dashboard/reportes/page-bdb4788bb6ff8108.js",revision:"bdb4788bb6ff8108"},{url:"/_next/static/chunks/app/dashboard/usuarios/page-4556d63d42f4e079.js",revision:"4556d63d42f4e079"},{url:"/_next/static/chunks/app/dashboard/ventas/%5Bid%5D/page-fe41a0f982bb4997.js",revision:"fe41a0f982bb4997"},{url:"/_next/static/chunks/app/dashboard/ventas/nueva/page-41176c24fda46036.js",revision:"41176c24fda46036"},{url:"/_next/static/chunks/app/dashboard/ventas/page-548f490b073d0924.js",revision:"548f490b073d0924"},{url:"/_next/static/chunks/app/debug/page-dcccc48111b73e11.js",revision:"dcccc48111b73e11"},{url:"/_next/static/chunks/app/layout-39dfd431b75cd1f8.js",revision:"39dfd431b75cd1f8"},{url:"/_next/static/chunks/app/login/page-714b65271f043671.js",revision:"714b65271f043671"},{url:"/_next/static/chunks/app/page-3019cdb0238854c9.js",revision:"3019cdb0238854c9"},{url:"/_next/static/chunks/app/reparto/page-da9e6a41278f2350.js",revision:"da9e6a41278f2350"},{url:"/_next/static/chunks/b2d98e07-5236c3ad367d22bb.js",revision:"5236c3ad367d22bb"},{url:"/_next/static/chunks/f7333993-80feb51620c1f64b.js",revision:"80feb51620c1f64b"},{url:"/_next/static/chunks/ff804112-bbd78151bd99535e.js",revision:"bbd78151bd99535e"},{url:"/_next/static/chunks/framework-32492dd9c4fc5870.js",revision:"32492dd9c4fc5870"},{url:"/_next/static/chunks/main-9fd769e0a713bd08.js",revision:"9fd769e0a713bd08"},{url:"/_next/static/chunks/main-app-de7df9fd0fa06b13.js",revision:"de7df9fd0fa06b13"},{url:"/_next/static/chunks/pages/_app-e8b861c87f6f033c.js",revision:"e8b861c87f6f033c"},{url:"/_next/static/chunks/pages/_error-c8f84f7bd11d43d4.js",revision:"c8f84f7bd11d43d4"},{url:"/_next/static/chunks/polyfills-42372ed130431b0a.js",revision:"846118c33b2c0e922d7b3a7676f81f6f"},{url:"/_next/static/chunks/webpack-ef620be5bd66e424.js",revision:"ef620be5bd66e424"},{url:"/_next/static/css/943e64c71cf42f61.css",revision:"943e64c71cf42f61"},{url:"/_next/static/media/19cfc7226ec3afaa-s.woff2",revision:"9dda5cfc9a46f256d0e131bb535e46f8"},{url:"/_next/static/media/21350d82a1f187e9-s.woff2",revision:"4e2553027f1d60eff32898367dd4d541"},{url:"/_next/static/media/8e9860b6e62d6359-s.woff2",revision:"01ba6c2a184b8cba08b0d57167664d75"},{url:"/_next/static/media/ba9851c3c22cd980-s.woff2",revision:"9e494903d6b0ffec1a1e14d34427d44d"},{url:"/_next/static/media/c5fe6dc8356a8c31-s.woff2",revision:"027a89e9ab733a145db70f09b8a18b42"},{url:"/_next/static/media/df0a9ae256c0569c-s.woff2",revision:"d54db44de5ccb18886ece2fda72bdfe0"},{url:"/_next/static/media/e4af272ccee01ff0-s.p.woff2",revision:"65850a373e258f1c897a2b3d75eb74de"},{url:"/favicon.png",revision:"c66d4be442133b01cd986cc675744b0c"},{url:"/icons/icon-192.png",revision:"c66d4be442133b01cd986cc675744b0c"},{url:"/icons/icon-512.png",revision:"c66d4be442133b01cd986cc675744b0c"},{url:"/manifest.json",revision:"0ede76779a5b3df8575a60de5fbd0d61"}],{ignoreURLParametersMatching:[]}),e.cleanupOutdatedCaches(),e.registerRoute("/",new e.NetworkFirst({cacheName:"start-url",plugins:[{cacheWillUpdate:async({request:e,response:s,event:a,state:c})=>s&&"opaqueredirect"===s.type?new Response(s.body,{status:200,statusText:"OK",headers:s.headers}):s}]}),"GET"),e.registerRoute(/^https:\/\/fonts\.(?:gstatic)\.com\/.*/i,new e.CacheFirst({cacheName:"google-fonts-webfonts",plugins:[new e.ExpirationPlugin({maxEntries:4,maxAgeSeconds:31536e3})]}),"GET"),e.registerRoute(/^https:\/\/fonts\.(?:googleapis)\.com\/.*/i,new e.StaleWhileRevalidate({cacheName:"google-fonts-stylesheets",plugins:[new e.ExpirationPlugin({maxEntries:4,maxAgeSeconds:604800})]}),"GET"),e.registerRoute(/\.(?:eot|otf|ttc|ttf|woff|woff2|font.css)$/i,new e.StaleWhileRevalidate({cacheName:"static-font-assets",plugins:[new e.ExpirationPlugin({maxEntries:4,maxAgeSeconds:604800})]}),"GET"),e.registerRoute(/\.(?:jpg|jpeg|gif|png|svg|ico|webp)$/i,new e.StaleWhileRevalidate({cacheName:"static-image-assets",plugins:[new e.ExpirationPlugin({maxEntries:64,maxAgeSeconds:86400})]}),"GET"),e.registerRoute(/\/_next\/image\?url=.+$/i,new e.StaleWhileRevalidate({cacheName:"next-image",plugins:[new e.ExpirationPlugin({maxEntries:64,maxAgeSeconds:86400})]}),"GET"),e.registerRoute(/\.(?:mp3|wav|ogg)$/i,new e.CacheFirst({cacheName:"static-audio-assets",plugins:[new e.RangeRequestsPlugin,new e.ExpirationPlugin({maxEntries:32,maxAgeSeconds:86400})]}),"GET"),e.registerRoute(/\.(?:mp4)$/i,new e.CacheFirst({cacheName:"static-video-assets",plugins:[new e.RangeRequestsPlugin,new e.ExpirationPlugin({maxEntries:32,maxAgeSeconds:86400})]}),"GET"),e.registerRoute(/\.(?:js)$/i,new e.StaleWhileRevalidate({cacheName:"static-js-assets",plugins:[new e.ExpirationPlugin({maxEntries:32,maxAgeSeconds:86400})]}),"GET"),e.registerRoute(/\.(?:css|less)$/i,new e.StaleWhileRevalidate({cacheName:"static-style-assets",plugins:[new e.ExpirationPlugin({maxEntries:32,maxAgeSeconds:86400})]}),"GET"),e.registerRoute(/\/_next\/data\/.+\/.+\.json$/i,new e.StaleWhileRevalidate({cacheName:"next-data",plugins:[new e.ExpirationPlugin({maxEntries:32,maxAgeSeconds:86400})]}),"GET"),e.registerRoute(/\.(?:json|xml|csv)$/i,new e.NetworkFirst({cacheName:"static-data-assets",plugins:[new e.ExpirationPlugin({maxEntries:32,maxAgeSeconds:86400})]}),"GET"),e.registerRoute(({url:e})=>{if(!(self.origin===e.origin))return!1;const s=e.pathname;return!s.startsWith("/api/auth/")&&!!s.startsWith("/api/")},new e.NetworkFirst({cacheName:"apis",networkTimeoutSeconds:10,plugins:[new e.ExpirationPlugin({maxEntries:16,maxAgeSeconds:86400})]}),"GET"),e.registerRoute(({url:e})=>{if(!(self.origin===e.origin))return!1;return!e.pathname.startsWith("/api/")},new e.NetworkFirst({cacheName:"others",networkTimeoutSeconds:10,plugins:[new e.ExpirationPlugin({maxEntries:32,maxAgeSeconds:86400})]}),"GET"),e.registerRoute(({url:e})=>!(self.origin===e.origin),new e.NetworkFirst({cacheName:"cross-origin",networkTimeoutSeconds:10,plugins:[new e.ExpirationPlugin({maxEntries:32,maxAgeSeconds:3600})]}),"GET")});
+const CACHE_NAME = "frontstock-shell-v1";
+const OFFLINE_URL = "/offline.html";
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll([OFFLINE_URL, "/manifest.json"]))
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((key) => key.startsWith("frontstock-") && key !== CACHE_NAME)
+          .map((key) => caches.delete(key))
+      )
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type !== "CLEAR_AUTHENTICATED_PAGES") return;
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const requests = await cache.keys();
+    await Promise.all(requests
+      .filter((request) => {
+        const pathname = new URL(request.url).pathname;
+        return pathname.startsWith("/dashboard/") || pathname === "/reparto";
+      })
+      .map((request) => cache.delete(request)));
+  })());
+});
+
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+
+  if (request.mode === "navigate") {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      try {
+        const response = await fetch(request);
+        if (response.ok && response.type === "basic") {
+          await cache.put(request, response.clone());
+        }
+        return response;
+      } catch {
+        return (await cache.match(request, { ignoreVary: true })) ||
+          (await cache.match(url.pathname, { ignoreVary: true })) ||
+          (await cache.match(OFFLINE_URL));
+      }
+    })());
+    return;
+  }
+
+  if (
+    url.pathname.startsWith("/_next/static/") ||
+    url.pathname.startsWith("/icons/") ||
+    /\.(?:png|svg|ico|woff2?)$/i.test(url.pathname)
+  ) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      if (response.ok && response.type === "basic") {
+        await cache.put(request, response.clone());
+      }
+      return response;
+    })());
+  }
+});

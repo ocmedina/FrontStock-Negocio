@@ -6,6 +6,10 @@ export type Customer = Database["public"]["Tables"]["customers"]["Row"] & {
 export type Product = Database["public"]["Tables"]["products"]["Row"];
 export type CartItem = Product & { 
   quantity: number; 
+  cartLineId?: string;
+  salePresentation?: "bag" | "bulk";
+  bulkWeightGrams?: number;
+  loose_stock_grams?: number;
   customPrice?: number;
   taxRateId?: number;
   taxRateVal?: number;

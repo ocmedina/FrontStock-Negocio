@@ -154,7 +154,7 @@ export default function GraficosPage() {
       // Queries en paralelo con carga anidada de items para evitar límites de longitud de URL en POSTGREST
       let salesQuery = supabase
         .from("sales")
-        .select("id, created_at, total_amount, payment_method, sale_items (quantity, product_id)")
+        .select("id, created_at, total_amount, payment_method, sale_items (quantity, product_id, sale_presentation, bulk_weight_grams)")
         .gte("created_at", start)
         .lte("created_at", end)
         .order("created_at", { ascending: true });
@@ -211,7 +211,10 @@ export default function GraficosPage() {
       // Mapeo local de items desde la respuesta anidada
       const saleItems = sales.flatMap((s: any) =>
         (s.sale_items || []).map((item: any) => ({
-          quantity: item.quantity,
+          quantity: item.sale_presentation === "bulk" && Number(item.bulk_weight_grams) > 0
+            ? Number(item.bulk_weight_grams) / 1000
+            : item.quantity,
+          unit: item.sale_presentation === "bulk" && Number(item.bulk_weight_grams) > 0 ? "kg" : "unid.",
           product_id: item.product_id,
           sale_id: s.id,
         }))
@@ -220,6 +223,7 @@ export default function GraficosPage() {
       const orderItems = deliveredOrders.flatMap((o: any) =>
         (o.order_items || []).map((item: any) => ({
           quantity: item.quantity,
+          unit: "unid.",
           product_id: item.product_id,
           order_id: o.id,
         }))
@@ -333,8 +337,9 @@ export default function GraficosPage() {
     saleItems.forEach((item) => {
       if (saleIds.has(item.sale_id)) {
         const nombre = productMap.get(item.product_id) || "Desconocido";
-        productTotals[nombre] =
-          (productTotals[nombre] || 0) + Number(item.quantity);
+        const label = item.unit === "kg" ? `${nombre} (suelto)` : nombre;
+        productTotals[label] =
+          (productTotals[label] || 0) + Number(item.quantity);
       }
     });
 
@@ -843,7 +848,7 @@ export default function GraficosPage() {
                   dx={-10}
                 />
                 <Tooltip content={<CustomTooltip />} />
-                <Bar dataKey="quantity" fill="#f59e0b" radius={[6, 6, 0, 0]} name="Unidades Vendidas" maxBarSize={50} />
+                <Bar dataKey="quantity" fill="#f59e0b" radius={[6, 6, 0, 0]} name="Cantidad vendida (unid./kg)" maxBarSize={50} />
               </BarChart>
             </ResponsiveContainer>
           ) : (

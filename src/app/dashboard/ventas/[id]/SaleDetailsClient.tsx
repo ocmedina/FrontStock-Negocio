@@ -287,6 +287,9 @@ export default function SaleDetailsClient({ sale }: { sale: any }) {
                   const giftQty = hasPromo ? promo.totalGiftQuantity : 0;
                   const buyQty = promo?.buyQuantity;
                   const giftQtyPerPromo = promo?.giftQuantityPerPromotion || promo?.giftQuantity;
+                  const isBulk = item.sale_presentation === "bulk" && Number(item.bulk_weight_grams) > 0;
+                  const displayedQuantity = isBulk ? Number(item.bulk_weight_grams) / 1000 : item.quantity;
+                  const lineTotal = Number(item.price || 0) * displayedQuantity;
 
                   return (
                     <tr
@@ -295,7 +298,7 @@ export default function SaleDetailsClient({ sale }: { sale: any }) {
                     >
                       <td className="px-6 py-4 text-sm font-semibold text-gray-900 dark:text-slate-50">
                         <div className="flex flex-col gap-1">
-                          <span>{item.products?.name ?? "Producto borrado"}</span>
+                          <span>{item.products?.name ?? "Producto borrado"}{isBulk ? " (suelto)" : ""}</span>
                           {hasPromo && (
                             <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800/60 w-fit">
                               <FaGift size={11} /> Promoción: Cada {buyQty}, {giftQtyPerPromo} de regalo
@@ -307,7 +310,7 @@ export default function SaleDetailsClient({ sale }: { sale: any }) {
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300">
-                              Vendidas: {item.quantity}
+                              Vendidas: {displayedQuantity.toLocaleString("es-AR", { maximumFractionDigits: 3 })} {isBulk ? "kg" : "unid."}
                             </span>
                             {hasPromo && (
                               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300">
@@ -323,10 +326,10 @@ export default function SaleDetailsClient({ sale }: { sale: any }) {
                         </div>
                       </td>
                       <td className="px-6 py-4 text-sm text-gray-600 dark:text-slate-300 font-medium">
-                        ${item.price?.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        ${Number(item.price || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{isBulk ? " / kg" : ""}
                       </td>
                       <td className="px-6 py-4 text-sm font-bold text-gray-900 dark:text-slate-50">
-                        ${(item.price * item.quantity).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        ${lineTotal.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
                     </tr>
                   );

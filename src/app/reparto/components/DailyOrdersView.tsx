@@ -24,6 +24,7 @@ type Order = {
   amount_pending: number;
   payment_method: string | null;
   status: string;
+  offlinePending?: boolean;
   created_at: string;
   profile_id: string;
   customers: {
@@ -34,6 +35,7 @@ type Order = {
 };
 
 interface DailyOrdersViewProps {
+  isOnline: boolean;
   dailyOrders: Order[];
   pendingOrdersCount: number;
   deliveredOrdersCount: number;
@@ -54,6 +56,7 @@ interface DailyOrdersViewProps {
 }
 
 export default function DailyOrdersView({
+  isOnline,
   dailyOrders,
   pendingOrdersCount,
   deliveredOrdersCount,
@@ -315,26 +318,31 @@ export default function DailyOrdersView({
                       ? "No entregado"
                       : "Entregado"}
                   </span>
+                  {order.offlinePending && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-1 text-[9px] font-black uppercase tracking-wider text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+                      Pendiente de sincronizar
+                    </span>
+                  )}
                   
                   {/* Panel de Acciones */}
                   <div className="flex gap-1.5 flex-wrap justify-end">
-                    <button
+                    {isOnline && <button
                       onClick={() => onViewDetails(order.id)}
                       className="flex items-center gap-1 px-2 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-200 text-[10px] font-black rounded-lg transition-all"
                       title="Ver Detalles"
                     >
                       <FaInfoCircle /> Info
-                    </button>
+                    </button>}
                     
-                    <button
+                    {isOnline && <button
                       onClick={() => onEditOrder(order.id)}
                       className="flex items-center gap-1 px-2 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-200 text-[10px] font-black rounded-lg transition-all"
                       title="Editar"
                     >
                       <FaEdit /> Ed.
-                    </button>
+                    </button>}
                     
-                    {order.customers.address && (
+                    {isOnline && order.customers.address && (
                       <a
                         href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
                           order.customers.address + ", Argentina"
@@ -348,13 +356,13 @@ export default function DailyOrdersView({
                       </a>
                     )}
                     
-                    <button
+                    {isOnline && <button
                       onClick={() => onPrintRemito(order.id)}
                       className="flex items-center gap-1 px-2 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-705 dark:text-slate-200 text-[10px] font-black rounded-lg transition-all"
                       title="Imprimir Remito"
                     >
                       <FaPrint /> Remito
-                    </button>
+                    </button>}
                     
                     {order.status === "pendiente" && (
                       <>
@@ -372,16 +380,16 @@ export default function DailyOrdersView({
                         >
                           <FaExclamationTriangle /> No entregado
                         </button>
-                        <button
+                        {isOnline && <button
                           onClick={() => onCancelOrder(order)}
                           className="flex items-center gap-1 px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black rounded-lg transition-all shadow-sm"
                           title="Cancelar Pedido"
                         >
                           <FaBan /> Cancelar
-                        </button>
+                        </button>}
                       </>
                     )}
-                    {order.status === "no_entregado" && (
+                    {isOnline && order.status === "no_entregado" && (
                       <button
                         onClick={() => onRescheduleOrder(order)}
                         className="flex items-center gap-1 px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black rounded-lg transition-all shadow-sm"

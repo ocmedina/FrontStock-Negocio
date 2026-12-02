@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabaseClient';
 import { getActiveRegisters, getUserAssignedRegister, type Register } from '@/app/actions/registerActions';
 import toast from 'react-hot-toast';
 import { useBranch } from '@/contexts/BranchContext';
+import { cacheOfflineSnapshot, loadOfflineSnapshot } from '@/lib/offlineStorage';
 
 interface RegisterContextType {
   registers: Register[];
@@ -35,9 +36,21 @@ export function RegisterProvider({ children }: { children: React.ReactNode }) {
     }
     setIsLoading(true);
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const userId = session?.user?.id;
+      const cachedRegisters = userId
+        ? await loadOfflineSnapshot<Register[]>(userId, `registers:${activeBranch.id}`)
+        : null;
       // 1. Obtener cajas activas
-      const result = await getActiveRegisters(activeBranch.id);
-      const activeList = result.data || [];
+      const result = navigator.onLine
+        ? await getActiveRegisters(activeBranch.id)
+        : { success: false, data: undefined };
+      const activeList = result.success
+        ? result.data || []
+        : cachedRegisters || [];
+      if (result.success && userId) {
+        await cacheOfflineSnapshot(userId, `registers:${activeBranch.id}`, activeList);
+      }
       setRegisters(activeList);
 
       if (activeList.length === 0) {
@@ -46,12 +59,16 @@ export function RegisterProvider({ children }: { children: React.ReactNode }) {
       }
 
       // 2. Verificar si el usuario autenticado tiene una caja fija asignada en su perfil
-      const { data: { session } } = await supabase.auth.getSession();
       let fixedId: number | null = null;
 
-      if (session?.user?.id) {
+      if (session?.user?.id && navigator.onLine) {
         const assignment = await getUserAssignedRegister(session.user.id, activeBranch.id);
         if (assignment.success && assignment.data?.id) fixedId = Number(assignment.data.id);
+        if (assignment.success) {
+          await cacheOfflineSnapshot(session.user.id, `assignedRegister:${activeBranch.id}`, fixedId);
+        }
+      } else if (session?.user?.id) {
+        fixedId = await loadOfflineSnapshot<number | null>(session.user.id, `assignedRegister:${activeBranch.id}`);
       }
 
       // Si tiene caja fija asignada
@@ -131,4 +148,3 @@ export function useRegister() {
   }
   return context;
 }
-

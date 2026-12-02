@@ -31,6 +31,7 @@ interface NewOrderViewProps {
   total: number;
   onFinalizeOrder: () => void;
   loading: boolean;
+  isOnline: boolean;
 }
 
 export default function NewOrderView({
@@ -49,6 +50,7 @@ export default function NewOrderView({
   total,
   onFinalizeOrder,
   loading,
+  isOnline,
 }: NewOrderViewProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -77,6 +79,11 @@ export default function NewOrderView({
 
   return (
     <main className="max-w-7xl mx-auto p-4 pb-36">
+      {!isOnline && (
+        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+          Pedido offline: usa clientes y productos descargados previamente. El pedido quedará pendiente hasta que el servidor valide stock y lo sincronice.
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         
         {/* Columna Izquierda: Cliente y Productos */}
@@ -175,12 +182,12 @@ export default function NewOrderView({
                 <span className="text-[11px] font-bold text-slate-450 dark:text-slate-500 truncate max-w-[65%]">
                   {selectedCustomer?.address ? `📍 ${selectedCustomer.address}` : "Debe seleccionar un cliente"}
                 </span>
-                <button
+                {isOnline && <button
                   onClick={onAddCustomerClick}
                   className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-xs font-black rounded-xl hover:shadow-md hover:shadow-emerald-500/10 active:scale-95 transition-all shrink-0"
                 >
                   <FaUserPlus /> Crear Cliente
-                </button>
+                </button>}
               </div>
             </div>
           </div>

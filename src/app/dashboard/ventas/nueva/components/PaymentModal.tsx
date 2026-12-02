@@ -117,7 +117,7 @@ export default function PaymentModal({
                   Cliente: <span className="font-semibold text-emerald-900 dark:text-emerald-100">{customerName}</span>
                 </p>
                 <p>
-                  Items: <span className="font-semibold text-emerald-900 dark:text-emerald-100">{cartItemsCount}</span>
+                  Líneas: <span className="font-semibold text-emerald-900 dark:text-emerald-100">{cartItemsCount}</span>
                 </p>
               </div>
             </div>

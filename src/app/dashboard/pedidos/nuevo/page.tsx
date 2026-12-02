@@ -27,8 +27,13 @@ import Link from "next/link";
 import toast from "react-hot-toast";
 import { getAppliedPromotion } from "@/lib/promotions";
 import { useBranch } from "@/contexts/BranchContext";
+import { cacheOfflineSnapshot, loadOfflineSnapshot, toOfflineJson } from "@/lib/offlineStorage";
+import { loadBranchProducts } from "@/lib/offlineCatalog";
+import { submitOfflineOperation } from "@/lib/offlineSync";
 
-type Customer = Database["public"]["Tables"]["customers"]["Row"];
+type Customer = Database["public"]["Tables"]["customers"]["Row"] & {
+  delivery_day?: string | null;
+};
 type Product = Database["public"]["Tables"]["products"]["Row"];
 type CartItem = Product & { 
   quantity: number;
@@ -166,32 +171,34 @@ export default function NewOrderPage() {
       }
 
       try {
+        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        setCurrentUser(session?.user ?? null);
+
+        if (!navigator.onLine) {
+          const userId = session?.user.id;
+          if (!userId) throw new Error("Iniciá sesión mientras tengas conexión para usar el modo offline.");
+          const [cachedCustomers, cachedProducts] = await Promise.all([
+            loadOfflineSnapshot<Customer[]>(userId, "customers"),
+            loadOfflineSnapshot<Product[]>(userId, `branchProducts:${activeBranch.id}`),
+          ]);
+          if (!cachedCustomers || !cachedProducts) {
+            throw new Error("No hay datos preparados para esta sucursal. Conectate y seleccioná “Preparar offline”.");
+          }
+          setCustomers(cachedCustomers);
+          setProducts(cachedProducts.filter((product) => Number(product.stock ?? 0) > 0));
+          toast("Pedido en modo offline: los datos pueden estar desactualizados", { icon: "📴" });
+          return;
+        }
+
         const { data: customersData, error: customersError } = await supabase
           .from("customers")
           .select("*")
           .eq("is_active", true)
           .order("full_name");
 
-        const { data: productsData, error: productsError } = await supabase
-          .from("products")
-          .select("*")
-          .eq("is_active", true)
-          .order("name");
-
-        const { data: { session } } = await supabase.auth.getSession();
-
         if (customersError) throw customersError;
-        if (productsError) throw productsError;
-        const { data: stockData, error: stockError } = await (supabase as any)
-          .from("branch_stock")
-          .select("product_id, stock")
-          .eq("branch_id", activeBranch.id);
-        if (stockError) throw stockError;
-        const availableIds = new Set(
-          (stockData || [])
-            .filter((item: any) => Number(item.stock) > 0)
-            .map((item: any) => item.product_id)
-        );
+        const branchProducts = await loadBranchProducts(activeBranch.id);
 
         // Fetch pending debt details dynamically to calculate correct debt in-memory
         const { data: ordersDebtData } = await supabase
@@ -241,9 +248,31 @@ export default function NewOrderPage() {
         }));
 
         setCustomers(customersWithRealDebt);
-        setProducts((productsData || []).filter((product) => availableIds.has(product.id)));
-        setCurrentUser(session?.user ?? null);
+        setProducts(branchProducts.filter((product) => product.stock > 0));
+        if (session?.user.id) {
+          await cacheOfflineSnapshot(session.user.id, "customers", customersWithRealDebt);
+        }
       } catch (error) {
+        if (!navigator.onLine) {
+          try {
+            const { data: { session } } = await supabase.auth.getSession();
+            const userId = session?.user.id;
+            if (userId) {
+              const [cachedCustomers, cachedProducts] = await Promise.all([
+                loadOfflineSnapshot<Customer[]>(userId, "customers"),
+                loadOfflineSnapshot<Product[]>(userId, `branchProducts:${activeBranch.id}`),
+              ]);
+              if (cachedCustomers && cachedProducts) {
+                setCustomers(cachedCustomers);
+                setProducts(cachedProducts.filter((product) => Number(product.stock ?? 0) > 0));
+                toast("Pedido en modo offline: los datos pueden estar desactualizados", { icon: "📴" });
+                return;
+              }
+            }
+          } catch (cacheError) {
+            console.error("No se pudieron recuperar los datos offline del pedido:", cacheError);
+          }
+        }
         const message = error instanceof Error
           ? error.message
           : typeof error === "object" && error !== null
@@ -469,27 +498,16 @@ export default function NewOrderPage() {
     const loadToast = toast.loading("Registrando pedido...");
 
     try {
-      // Si el día de reparto seleccionado es diferente al original del cliente, lo actualizamos en la base de datos
       const originalDeliveryDay = selectedCustomer.delivery_day || "Sin reparto";
-      if (deliveryDay !== originalDeliveryDay) {
-        const dbDayValue = deliveryDay === "Sin reparto" ? null : deliveryDay;
-        const { error: customerError } = await supabase
-          .from("customers")
-          .update({ delivery_day: dbDayValue })
-          .eq("id", selectedCustomer.id);
-        
-        if (customerError) {
-          console.error("Error al actualizar día de reparto del cliente:", customerError);
-        } else {
-          selectedCustomer.delivery_day = dbDayValue;
-        }
-      }
+      const deliveryDayValue = deliveryDay === "Sin reparto" ? null : deliveryDay;
 
       const now = new Date();
       const timePart = now.toTimeString().split(" ")[0]; // "HH:MM:SS"
       const createdDateString = `${deliveryDate}T${timePart}-03:00`;
-
+      const requestId = crypto.randomUUID();
+      const orderId = crypto.randomUUID();
       const orderPayload = {
+        order_id: orderId,
         customer_id: selectedCustomer.id,
         profile_id: currentUser.id,
         branch_id: activeBranch.id,
@@ -500,53 +518,35 @@ export default function NewOrderPage() {
         amount_pending: totalAmount - amountReceived,
         scheduled_delivery_date: deliveryDate,
         created_at: createdDateString,
-      };
-
-      const { data: orderData, error: orderError } = await supabase
-        .from("orders")
-        .insert(orderPayload)
-        .select()
-        .single();
-
-      if (orderError || !orderData) {
-        throw new Error(orderError?.message || "Fallo en registro de cabecera de pedido.");
-      }
-
-      const itemsPayload = cart.map((item) => {
-        const promoPayload = getAppliedPromotion(item.quantity, item);
-        return {
-          order_id: orderData.id,
+        delivery_day: deliveryDayValue,
+        items: cart.map((item) => ({
           product_id: item.id,
           quantity: item.quantity,
           price: item.customPrice !== undefined ? item.customPrice : getProductPrice(item),
-          promotion: promoPayload || { applied: false },
-        };
+          promotion: getAppliedPromotion(item.quantity, item) || { applied: false },
+        })),
+      };
+
+      const submission = await submitOfflineOperation({
+        id: requestId,
+        userId: currentUser.id,
+        branchId: activeBranch.id,
+        type: "order",
+        payload: toOfflineJson(orderPayload),
       });
 
-      const { error: itemsError } = await supabase
-        .from("order_items")
-        .insert(itemsPayload);
-
-      if (itemsError) throw itemsError;
-
-      // Handle Current Account Debt Movements
-      const remainingDebt = totalAmount - amountReceived;
-      if (remainingDebt > 0) {
-        const { error: debtError } = await supabase.from("payments").insert({
-          customer_id: selectedCustomer.id,
-          order_id: orderData.id,
-          type: "compra",
-          amount: remainingDebt,
-          payment_method: paymentMethod,
-          comment: `Pedido #${orderData.id.slice(0, 8)} - saldo pendiente`,
-          created_at: createdDateString,
-        });
-        if (debtError) throw debtError;
+      selectedCustomer.delivery_day = deliveryDayValue;
+      if (submission.queued) {
+        toast.success("Pedido guardado en este dispositivo. Queda pendiente de sincronización y validación de stock.", { id: loadToast });
+      } else {
+        toast.success("¡Pedido registrado exitosamente!", { id: loadToast });
       }
-
-      toast.success("¡Pedido registrado exitosamente!", { id: loadToast });
       setTimeout(() => {
-        router.push("/dashboard/pedidos");
+        if (submission.queued) {
+          window.location.assign("/dashboard/pedidos/nuevo");
+        } else {
+          router.push("/dashboard/pedidos");
+        }
       }, 1000);
     } catch (err: any) {
       console.error(err);

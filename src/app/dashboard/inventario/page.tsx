@@ -44,6 +44,13 @@ type StockMovement = {
 };
 
 const ITEMS_PER_PAGE = 20;
+const LOOSE_GRAM_MOVEMENT_TYPES = new Set([
+  "venta_suelto",
+  "devolucion_suelto",
+  "apertura_suelto_gramos",
+  "stock_inicial_suelto",
+  "ajuste_manual_suelto",
+]);
 
 export default function InventoryKardexPage() {
   const { branches, activeBranch } = useBranch();
@@ -156,6 +163,15 @@ export default function InventoryKardexPage() {
         return <FaExchangeAlt className="text-orange-500" />;
       case "cancelacion":
         return <FaArrowUp className="text-green-500" />;
+      case "apertura_suelto":
+      case "venta_suelto":
+        return <FaArrowDown className="text-red-500" />;
+      case "devolucion_suelto":
+      case "apertura_suelto_gramos":
+      case "stock_inicial_suelto":
+        return <FaArrowUp className="text-green-500" />;
+      case "ajuste_manual_suelto":
+        return <FaExchangeAlt className="text-orange-500" />;
       default:
         return <FaExchangeAlt className="text-gray-500 dark:text-slate-400" />;
     }
@@ -199,6 +215,42 @@ export default function InventoryKardexPage() {
             Cancelación
           </span>
         );
+      case "apertura_suelto":
+        return (
+          <span className="text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-2 py-1 rounded text-xs font-bold">
+            Apertura de bolsa
+          </span>
+        );
+      case "venta_suelto":
+        return (
+          <span className="text-red-700 bg-red-100 px-2 py-1 rounded text-xs font-bold">
+            Venta suelta
+          </span>
+        );
+      case "devolucion_suelto":
+        return (
+          <span className="text-green-700 bg-green-100 px-2 py-1 rounded text-xs font-bold">
+            Devolución suelta
+          </span>
+        );
+      case "stock_inicial_suelto":
+        return (
+          <span className="text-blue-700 bg-blue-100 px-2 py-1 rounded text-xs font-bold">
+            Stock inicial suelto
+          </span>
+        );
+      case "apertura_suelto_gramos":
+        return (
+          <span className="text-emerald-700 bg-emerald-100 px-2 py-1 rounded text-xs font-bold">
+            Apertura · gramos sueltos
+          </span>
+        );
+      case "ajuste_manual_suelto":
+        return (
+          <span className="text-orange-700 bg-orange-100 px-2 py-1 rounded text-xs font-bold">
+            Ajuste suelto
+          </span>
+        );
       default:
         return (
           <span className="text-gray-700 dark:text-slate-200 bg-gray-100 dark:bg-slate-800 px-2 py-1 rounded text-xs font-bold">
@@ -223,6 +275,7 @@ export default function InventoryKardexPage() {
       SKU: m.products?.sku || "N/A",
       Tipo: m.movement_type,
       Cantidad: m.quantity,
+      Unidad: LOOSE_GRAM_MOVEMENT_TYPES.has(m.movement_type) ? "g" : "bolsas",
       "Stock Resultante": m.new_stock,
       Usuario: m.profiles?.full_name || m.profiles?.username || "Sistema",
       Notas: m.notes || "",
@@ -236,13 +289,20 @@ export default function InventoryKardexPage() {
   };
 
   // Cálculos de resumen
-  const totalEntries = movements
-    .filter((m) => m.quantity > 0)
-    .reduce((acc, m) => acc + m.quantity, 0);
-  const totalExits = movements
-    .filter((m) => m.quantity < 0)
-    .reduce((acc, m) => acc + Math.abs(m.quantity), 0);
-  const netChange = totalEntries - totalExits;
+  const sumMovementQuantity = (isLoose: boolean, isEntry: boolean) =>
+    movements
+      .filter(
+        (movement) =>
+          LOOSE_GRAM_MOVEMENT_TYPES.has(movement.movement_type) === isLoose &&
+          (isEntry ? movement.quantity > 0 : movement.quantity < 0)
+      )
+      .reduce((sum, movement) => sum + Math.abs(movement.quantity), 0);
+  const bagEntries = sumMovementQuantity(false, true);
+  const bagExits = sumMovementQuantity(false, false);
+  const looseEntries = sumMovementQuantity(true, true);
+  const looseExits = sumMovementQuantity(true, false);
+  const bagNet = bagEntries - bagExits;
+  const looseNet = looseEntries - looseExits;
 
   const totalPages = Math.max(1, Math.ceil(movements.length / ITEMS_PER_PAGE));
   const paginatedMovements = movements.slice(
@@ -293,25 +353,24 @@ export default function InventoryKardexPage() {
       <div className="grid grid-cols-2 md:grid-cols-3 gap-4 md:gap-6 mb-8">
         <div className="bg-white dark:bg-slate-900 p-4 md:p-6 rounded-xl shadow-sm border-l-4 border-green-500">
           <p className="text-xs md:text-sm text-gray-500 dark:text-slate-400 font-medium">Total Entradas</p>
-          <p className="text-xl md:text-2xl font-bold text-green-600">+{totalEntries}</p>
-          <p className="text-xs text-gray-400 mt-1">Unidades ingresadas</p>
+          <p className="text-lg md:text-xl font-bold text-green-600">+{bagEntries} bolsas · +{looseEntries} g</p>
+          <p className="text-xs text-gray-400 mt-1">Cerradas y alimento suelto</p>
         </div>
         <div className="bg-white dark:bg-slate-900 p-4 md:p-6 rounded-xl shadow-sm border-l-4 border-red-500">
           <p className="text-xs md:text-sm text-gray-500 dark:text-slate-400 font-medium">Total Salidas</p>
-          <p className="text-xl md:text-2xl font-bold text-red-600">-{totalExits}</p>
-          <p className="text-xs text-gray-400 mt-1">Unidades retiradas</p>
+          <p className="text-lg md:text-xl font-bold text-red-600">-{bagExits} bolsas · -{looseExits} g</p>
+          <p className="text-xs text-gray-400 mt-1">Cerradas y alimento suelto</p>
         </div>
         <div className="bg-white dark:bg-slate-900 p-4 md:p-6 rounded-xl shadow-sm border-l-4 border-blue-500">
           <p className="text-xs md:text-sm text-gray-500 dark:text-slate-400 font-medium">Cambio Neto</p>
           <p
             className={`text-xl md:text-2xl font-bold ${
-              netChange >= 0 ? "text-blue-600" : "text-orange-600"
+              bagNet >= 0 && looseNet >= 0 ? "text-blue-600" : "text-orange-600"
             }`}
           >
-            {netChange > 0 ? "+" : ""}
-            {netChange}
+            {bagNet > 0 ? "+" : ""}{bagNet} bolsas · {looseNet > 0 ? "+" : ""}{looseNet} g
           </p>
-          <p className="text-xs text-gray-400 mt-1">Balance del período</p>
+          <p className="text-xs text-gray-400 mt-1">Balance separado por presentación</p>
         </div>
       </div>
 
@@ -374,6 +433,12 @@ export default function InventoryKardexPage() {
               <option value="transferencia">Transferencia</option>
               <option value="devolucion">Devolución</option>
               <option value="ajuste_manual">Ajuste Manual</option>
+              <option value="apertura_suelto">Apertura de bolsa</option>
+              <option value="venta_suelto">Venta suelta</option>
+              <option value="devolucion_suelto">Devolución suelta</option>
+              <option value="apertura_suelto_gramos">Apertura · gramos sueltos</option>
+              <option value="stock_inicial_suelto">Stock inicial suelto</option>
+              <option value="ajuste_manual_suelto">Ajuste suelto</option>
             </select>
           </div>
         </div>
@@ -487,10 +552,12 @@ export default function InventoryKardexPage() {
                     >
                       {movement.quantity > 0 ? "+" : ""}
                       {movement.quantity}
+                      {LOOSE_GRAM_MOVEMENT_TYPES.has(movement.movement_type) ? " g" : " bolsas"}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700 dark:text-slate-200">
                       <span className="bg-gray-100 dark:bg-slate-800 px-2 py-1 rounded">
                         {movement.new_stock}
+                        {LOOSE_GRAM_MOVEMENT_TYPES.has(movement.movement_type) ? " g" : " bolsas"}
                       </span>
                     </td>
                     <td className="px-6 py-4">
@@ -569,13 +636,16 @@ export default function InventoryKardexPage() {
                 >
                   {movement.quantity > 0 ? "+" : ""}
                   {movement.quantity}
+                  {LOOSE_GRAM_MOVEMENT_TYPES.has(movement.movement_type) ? " g" : " bolsas"}
                 </div>
               </div>
 
               <div className="flex justify-between items-center pt-3 border-t border-gray-100 text-sm">
                 <div className="text-gray-600 dark:text-slate-300">
                   Stock:{" "}
-                  <span className="font-medium">{movement.new_stock}</span>
+                  <span className="font-medium">
+                    {movement.new_stock} {LOOSE_GRAM_MOVEMENT_TYPES.has(movement.movement_type) ? "g" : "bolsas"}
+                  </span>
                 </div>
                 <div className="text-gray-500 dark:text-slate-400 text-xs">
                   {movement.profiles?.full_name ||

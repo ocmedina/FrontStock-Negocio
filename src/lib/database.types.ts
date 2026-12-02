@@ -220,6 +220,10 @@ export type Database = {
           cost_price: number | null
           barcode?: string | null
           promotion?: any
+          sells_by_weight: boolean
+          bag_weight_grams: number | null
+          bulk_price_minorista: number | null
+          bulk_price_mayorista: number | null
         }
         Insert: {
           brand_id?: number | null
@@ -236,6 +240,10 @@ export type Database = {
           cost_price?: number | null
           barcode?: string | null
           promotion?: any
+          sells_by_weight?: boolean
+          bag_weight_grams?: number | null
+          bulk_price_minorista?: number | null
+          bulk_price_mayorista?: number | null
         }
         Update: {
           brand_id?: number | null
@@ -252,6 +260,10 @@ export type Database = {
           cost_price?: number | null
           barcode?: string | null
           promotion?: any
+          sells_by_weight?: boolean
+          bag_weight_grams?: number | null
+          bulk_price_minorista?: number | null
+          bulk_price_mayorista?: number | null
         }
         Relationships: [
           {
@@ -299,6 +311,8 @@ export type Database = {
           quantity: number
           sale_id: string
           promotion?: any
+          sale_presentation?: string | null
+          bulk_weight_grams?: number | null
         }
         Insert: {
           id?: number
@@ -307,6 +321,8 @@ export type Database = {
           quantity: number
           sale_id: string
           promotion?: any
+          sale_presentation?: string | null
+          bulk_weight_grams?: number | null
         }
         Update: {
           id?: number
@@ -315,6 +331,8 @@ export type Database = {
           quantity?: number
           sale_id?: string
           promotion?: any
+          sale_presentation?: string | null
+          bulk_weight_grams?: number | null
         }
         Relationships: [
           {
@@ -749,6 +767,14 @@ export type Database = {
           p_methods?: Json
           p_mode?: string
           p_allocations?: Json
+        }
+        Returns: Json
+      }
+      sync_offline_operation: {
+        Args: {
+          p_request_id: string
+          p_operation_type: string
+          p_payload: Json
         }
         Returns: Json
       }

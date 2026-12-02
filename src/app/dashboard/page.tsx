@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/server";
 import { redirect } from "next/navigation";
 import { hasPermission } from "@/lib/permissions";
+import { getCurrentBranchAccess } from "@/app/actions/branchActions";
 import Link from "next/link";
 import {
   FaBoxes,
@@ -36,6 +37,256 @@ type SaleRow = {
   total_amount: number;
   created_at: string;
 };
+
+type BranchDashboardData = {
+  id: number;
+  name: string;
+  sales: number;
+  deliverySales: number;
+  pendingOrders: number;
+  pendingOrderRows: any[];
+  criticalStock: Array<{ name: string; stock: number }>;
+  customerDebt: number;
+  customersWithDebt: number;
+  supplierDebt: number;
+  supplierCredit: number;
+  suppliersWithDebt: number;
+  topSuppliersWithDebt: Array<{ id: string; name: string; debt: number }>;
+  topProducts: Array<{ name: string; quantity: number; unit: string }>;
+  recentSales: any[];
+};
+
+async function fetchAllPages<T>(
+  queryPage: (from: number, to: number) => Promise<{ data: T[] | null; error: { message: string } | null }>
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await queryPage(from, from + 999);
+    if (error) throw error;
+    rows.push(...(data ?? []));
+    if (!data || data.length < 1000) return rows;
+  }
+}
+
+async function getBranchDashboardData(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  branch: { id: number; name: string },
+  startOfMonth: string,
+  startOfNextMonth: string
+): Promise<BranchDashboardData> {
+  const [
+    sales,
+    deliveredOrders,
+    pendingOrders,
+    customerOrdersDebt,
+    customerSalesDebt,
+    stockRows,
+    purchases,
+    supplierPayments,
+    suppliers,
+    soldSaleItems,
+    soldOrderItems,
+    recentSalesResult,
+  ] = await Promise.all([
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("sales" as any) as any)
+        .select("total_amount, is_cancelled")
+        .eq("branch_id", branch.id)
+        .gte("created_at", startOfMonth)
+        .lt("created_at", startOfNextMonth)
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("orders" as any) as any)
+        .select("total_amount")
+        .eq("branch_id", branch.id)
+        .eq("status", "entregado")
+        .gte("created_at", startOfMonth)
+        .lt("created_at", startOfNextMonth)
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("orders" as any) as any)
+        .select("id, customers ( id, full_name ), created_at")
+        .eq("branch_id", branch.id)
+        .eq("status", "pendiente")
+        .order("created_at", { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("orders" as any) as any)
+        .select("amount_pending, customer_id")
+        .eq("branch_id", branch.id)
+        .gt("amount_pending", 0)
+        .neq("status", "cancelado")
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("sales" as any) as any)
+        .select("amount_pending, customer_id")
+        .eq("branch_id", branch.id)
+        .eq("is_cancelled", false)
+        .gt("amount_pending", 0)
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("branch_stock" as any) as any)
+        .select("stock, stock_minimo, products!inner(name, is_active, stock_minimo)")
+        .eq("branch_id", branch.id)
+        .eq("products.is_active", true)
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("purchases" as any) as any)
+      .select("supplier_id, total_amount, amount_paid, is_cancelled, cancellation_credit_amount")
+        .eq("branch_id", branch.id)
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("supplier_payments" as any) as any)
+      .select("supplier_id, amount")
+        .eq("branch_id", branch.id)
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("suppliers" as any) as any)
+        .select("id, name")
+        .eq("is_active", true)
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("sale_items" as any) as any)
+        .select("quantity, sale_presentation, bulk_weight_grams, products!inner(name), sales!inner(branch_id, created_at, is_cancelled)")
+        .eq("sales.branch_id", branch.id)
+        .eq("sales.is_cancelled", false)
+        .gte("sales.created_at", startOfMonth)
+        .lt("sales.created_at", startOfNextMonth)
+        .range(from, to)
+    ),
+    fetchAllPages<any>((from, to) =>
+      (supabase.from("order_items" as any) as any)
+        .select("quantity, products!inner(name), orders!inner(branch_id, status, created_at)")
+        .eq("orders.branch_id", branch.id)
+        .eq("orders.status", "entregado")
+        .gte("orders.created_at", startOfMonth)
+        .lt("orders.created_at", startOfNextMonth)
+        .range(from, to)
+    ),
+    (supabase.from("sales" as any) as any)
+      .select("id, total_amount, created_at, customers ( full_name )")
+      .eq("branch_id", branch.id)
+      .eq("is_cancelled", false)
+      .order("created_at", { ascending: false })
+      .limit(10),
+  ]);
+  if (recentSalesResult.error) throw recentSalesResult.error;
+  const recentSales = recentSalesResult.data ?? [];
+
+  const stockByProduct = stockRows
+    .map((row) => {
+      const product = Array.isArray(row.products) ? row.products[0] : row.products;
+      return {
+        name: String(product?.name ?? ""),
+        stock: Number(row.stock ?? 0),
+        minimum: Number(row.stock_minimo ?? product?.stock_minimo ?? 5),
+      };
+    })
+    .filter((product) => product.name && product.stock <= product.minimum)
+    .sort((a, b) => a.stock - b.stock)
+    .slice(0, 5)
+    .map(({ name, stock }) => ({ name, stock }));
+
+  const productQuantities = new Map<string, { name: string; quantity: number; unit: string }>();
+  for (const item of soldSaleItems) {
+    const product = Array.isArray(item.products) ? item.products[0] : item.products;
+    if (!product?.name) continue;
+    const isBulk = item.sale_presentation === "bulk" && Number(item.bulk_weight_grams) > 0;
+    const unit = isBulk ? "kg" : "unid.";
+    const name = isBulk ? `${product.name} (suelto)` : product.name;
+    const quantity = isBulk ? Number(item.bulk_weight_grams) / 1000 : Number(item.quantity ?? 0);
+    const key = `${name}:${unit}`;
+    const current = productQuantities.get(key);
+    productQuantities.set(key, { name, unit, quantity: (current?.quantity ?? 0) + quantity });
+  }
+  for (const item of soldOrderItems) {
+    const product = Array.isArray(item.products) ? item.products[0] : item.products;
+    if (!product?.name) continue;
+    const key = `${product.name}:unid.`;
+    const current = productQuantities.get(key);
+    productQuantities.set(key, {
+      name: product.name,
+      unit: "unid.",
+      quantity: (current?.quantity ?? 0) + Number(item.quantity ?? 0),
+    });
+  }
+
+  const supplierBalances = new Map<string, number>();
+  for (const purchase of purchases) {
+    const balance = purchase.is_cancelled
+      ? -Math.max(0, Number(purchase.cancellation_credit_amount ?? 0))
+      : Math.max(0, Number(purchase.total_amount ?? 0) - Number(purchase.amount_paid ?? 0));
+    const supplierId = String(purchase.supplier_id);
+    supplierBalances.set(supplierId, (supplierBalances.get(supplierId) ?? 0) + balance);
+  }
+  for (const payment of supplierPayments) {
+    const supplierId = String(payment.supplier_id);
+    supplierBalances.set(
+      supplierId,
+      (supplierBalances.get(supplierId) ?? 0) - Number(payment.amount ?? 0)
+    );
+  }
+  const supplierDebt = [...supplierBalances.values()].reduce(
+    (sum, balance) => sum + Math.max(0, balance),
+    0
+  );
+  const suppliersWithDebt = [...supplierBalances.values()].filter((balance) => balance > 0).length;
+  const supplierCredit = [...supplierBalances.values()].reduce(
+    (sum, balance) => sum + Math.max(0, -balance),
+    0
+  );
+  const supplierNames = new Map(
+    suppliers.map((supplier) => [String(supplier.id), String(supplier.name ?? "Proveedor")])
+  );
+  const topSuppliersWithDebt = [...supplierBalances.entries()]
+    .filter(([, balance]) => balance > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([id, debt]) => ({ id, name: supplierNames.get(id) ?? "Proveedor", debt }));
+  const customerIdsWithDebt = new Set(
+    [...customerOrdersDebt, ...customerSalesDebt]
+      .map((row) => row.customer_id)
+      .filter(Boolean)
+  );
+
+  return {
+    id: branch.id,
+    name: branch.name,
+    sales: sales.reduce(
+      (sum, sale) => sum + (sale.is_cancelled ? 0 : Number(sale.total_amount ?? 0)),
+      0
+    ),
+    deliverySales: deliveredOrders.reduce(
+      (sum, order) => sum + Number(order.total_amount ?? 0),
+      0
+    ),
+    pendingOrders: pendingOrders.length,
+    pendingOrderRows: pendingOrders.slice(0, 5),
+    criticalStock: stockByProduct,
+    customerDebt: [...customerOrdersDebt, ...customerSalesDebt].reduce(
+      (sum, row) => sum + Number(row.amount_pending ?? 0),
+      0
+    ),
+    customersWithDebt: customerIdsWithDebt.size,
+    supplierDebt,
+    supplierCredit,
+    suppliersWithDebt,
+    topSuppliersWithDebt,
+    topProducts: [...productQuantities.values()]
+      .sort((a, b) => b.quantity - a.quantity)
+      .slice(0, 3),
+    recentSales,
+  };
+}
 
 // --- Componente de tarjeta simple ---
 function DashboardCard({
@@ -96,7 +347,7 @@ async function getDashboardData() {
 
   // 2. Verificar perfil del usuario y estado activo
   const { data: profile } = await (supabase.from("profiles" as any) as any)
-    .select("id, full_name, role, is_active")
+    .select("id, full_name, role, is_active, branch_id")
     .eq("id", user.id)
     .single();
 
@@ -126,6 +377,29 @@ async function getDashboardData() {
   }
 
   const displayName = profile?.full_name?.trim() || "";
+  const canViewAllBranches = ["administrador", "supervendedor"].includes(profile.role);
+  const { data: activeBranches, error: branchesError } = await (supabase.from("branches" as any) as any)
+    .select("id, name")
+    .eq("is_active", true)
+    .order("id");
+  if (branchesError) throw branchesError;
+
+  let visibleBranches = (activeBranches ?? []) as Array<{ id: number; name: string }>;
+  if (!canViewAllBranches) {
+    const branchAccess = await getCurrentBranchAccess();
+    const assignedBranchIds = branchAccess.assignedBranchIds?.length
+      ? branchAccess.assignedBranchIds
+      : profile.branch_id
+        ? [Number(profile.branch_id)]
+        : [];
+    visibleBranches = visibleBranches.filter((branch) => assignedBranchIds.includes(branch.id));
+  }
+  const visibleBranchIds = visibleBranches.map((branch) => branch.id);
+  const branchScoped = !canViewAllBranches;
+  const activeBranchId = visibleBranchIds.includes(Number(profile.branch_id))
+    ? Number(profile.branch_id)
+    : visibleBranches[0]?.id ?? null;
+  const scopeQuery = (query: any) => query.eq("branch_id", activeBranchId ?? -1);
 
   // Obtener fecha en zona horaria Argentina
   const now = new Date();
@@ -150,138 +424,40 @@ async function getDashboardData() {
   const startOfNextMonth = `${firstDayOfNextMonth.toISOString().split("T")[0]
     }T00:00:00-03:00`;
 
-  const [
-    productCountRes,
-    clientCountRes,
-    totalOrdersRes,
-    salesThisMonthRes,
-    ordersThisMonthRes,
-    pendingOrdersRes,
-    criticalStockProductsRes,
-    recentSalesRes,
-    ordersWithDebtRes,
-    salesWithDebtRes,
-    suppliersDebtRes,
-  ] = await Promise.all([
-    supabase
-      .from("products")
-      .select("id", { count: "exact", head: true })
-      .eq("is_active" as any, true),
-    supabase
-      .from("customers")
-      .select("id", { count: "exact", head: true })
-      .eq("is_active" as any, true),
-    supabase
+  const branchDashboardData = await Promise.all(
+    visibleBranches.map((branch) =>
+      getBranchDashboardData(supabase, branch, startOfMonth, startOfNextMonth)
+    )
+  );
+  const activeBranchData = branchDashboardData.find((branch) => branch.id === activeBranchId);
+
+  const [productCountRes, clientCountRes, totalOrdersRes] = await Promise.all([
+    branchScoped
+      ? Promise.resolve({ count: null, data: null, error: null })
+      : supabase
+        .from("products")
+        .select("id", { count: "exact", head: true })
+        .eq("is_active" as any, true),
+    branchScoped
+      ? Promise.resolve({ count: null, data: null, error: null })
+      : supabase
+        .from("customers")
+        .select("id", { count: "exact", head: true })
+        .eq("is_active" as any, true),
+    scopeQuery(supabase
       .from("orders" as any)
-      .select("id", { count: "exact", head: true }),
-    supabase
-      .from("sales")
-      .select("total_amount")
-      .gte("created_at", startOfMonth)
-      .lt("created_at", startOfNextMonth),
-    supabase
-      .from("orders" as any)
-      .select("total_amount")
-      .eq("status", "entregado")
-      .gte("created_at", startOfMonth)
-      .lt("created_at", startOfNextMonth),
-    supabase
-      .from("orders" as any)
-      .select("id, customers ( id, full_name ), created_at")
-      .eq("status", "pendiente")
-      .order("created_at", { ascending: false })
-      .limit(5),
-    supabase
-      .from("products")
-      .select("name, stock, id")
-      .eq("is_active" as any, true)
-      .lte("stock", 5)
-      .order("stock", { ascending: true })
-      .limit(5),
-    supabase
-      .from("sales")
-      .select("id, total_amount, created_at, customers ( full_name )")
-      .order("created_at", { ascending: false })
-      .limit(5),
-    supabase
-      .from("orders" as any)
-      .select("amount_pending, customer_id")
-      .gt("amount_pending", 0)
-      .neq("status", "cancelado"),
-    (supabase as any)
-      .from("sales")
-      .select("amount_pending, customer_id")
-      .gt("amount_pending", 0),
-    supabase
-      .from("suppliers")
-      .select("id, name, debt")
-      .eq("is_active", true),
+      .select("id", { count: "exact", head: true })),
   ]);
 
-  const salesThisMonth = salesThisMonthRes.data;
-
-  const totalSales =
-    salesThisMonth?.reduce((sum, sale) => sum + (sale.total_amount || 0), 0) ??
-    0;
-
-  // Obtener pedidos entregados del mes (ventas de reparto)
-  const ordersThisMonth = ordersThisMonthRes.data;
-
-  const totalOrderSales =
-    ordersThisMonth?.reduce(
-      (sum: number, order: any) => sum + (order.total_amount || 0),
-      0
-    ) ?? 0;
-
-  // Total de deuda pendiente (pedidos con cualquier método de pago + ventas cuenta corriente)
-  // Obtener TODOS los pedidos con deuda pendiente (sin filtrar por cliente activo ni método de pago)
-  const ordersWithDebt = ordersWithDebtRes.data;
-
-  // Obtener TODAS las ventas en cuenta corriente con deuda pendiente (sin filtrar por cliente activo)
-  const salesWithDebt = salesWithDebtRes.data;
-
-  // Sumar deuda total
-  const totalOrdersDebt =
-    ordersWithDebt?.reduce(
-      (sum: number, order: any) => sum + (order.amount_pending || 0),
-      0
-    ) ?? 0;
-
-  const totalSalesDebt =
-    salesWithDebt?.reduce(
-      (sum: number, sale: any) => sum + (sale.amount_pending || 0),
-      0
-    ) ?? 0;
-
-  const totalDebt = totalOrdersDebt + totalSalesDebt;
-
-  // Contar clientes únicos con deuda
-  const customersWithDebtSet = new Set<string>();
-  ordersWithDebt?.forEach((order: any) => {
-    if (order.customer_id) customersWithDebtSet.add(order.customer_id);
-  });
-  salesWithDebt?.forEach((sale: any) => {
-    if (sale.customer_id) customersWithDebtSet.add(sale.customer_id);
-  });
-  const customersWithDebtCount = customersWithDebtSet.size;
-
-  // Calcular deuda con proveedores
-  const suppliersData = suppliersDebtRes.data ?? [];
-  const totalSupplierDebt = suppliersData
-    .filter((s: any) => (s.debt || 0) > 0)
-    .reduce((sum: number, s: any) => sum + (s.debt || 0), 0);
-  const totalSupplierCredit = suppliersData
-    .filter((s: any) => (s.debt || 0) < 0)
-    .reduce((sum: number, s: any) => sum + Math.abs(s.debt || 0), 0);
-  const suppliersWithDebtCount = suppliersData.filter(
-    (s: any) => (s.debt || 0) > 0
-  ).length;
+  const totalSales = activeBranchData?.sales ?? 0;
+  const totalOrderSales = activeBranchData?.deliverySales ?? 0;
+  const totalDebt = activeBranchData?.customerDebt ?? 0;
+  const customersWithDebtCount = activeBranchData?.customersWithDebt ?? 0;
+  const totalSupplierDebt = activeBranchData?.supplierDebt ?? 0;
+  const totalSupplierCredit = activeBranchData?.supplierCredit ?? 0;
+  const suppliersWithDebtCount = activeBranchData?.suppliersWithDebt ?? 0;
   const netSupplierBalance = totalSupplierDebt - totalSupplierCredit;
-  // Top 3 proveedores con mayor deuda para mostrar en el dashboard
-  const topSuppliersWithDebt = suppliersData
-    .filter((s: any) => (s.debt || 0) > 0)
-    .sort((a: any, b: any) => (b.debt || 0) - (a.debt || 0))
-    .slice(0, 3);
+  const topSuppliersWithDebt = activeBranchData?.topSuppliersWithDebt ?? [];
 
   return {
     productCount: productCountRes.count ?? 0,
@@ -296,10 +472,16 @@ async function getDashboardData() {
     suppliersWithDebtCount,
     netSupplierBalance,
     topSuppliersWithDebt,
-    pendingOrders: pendingOrdersRes.data ?? [],
-    criticalStockProducts: criticalStockProductsRes.data ?? [],
-    recentSales: recentSalesRes.data ?? [],
+    pendingOrders: activeBranchData?.pendingOrderRows ?? [],
+    criticalStockProducts: (activeBranchData?.criticalStock ?? []).map((product) => ({
+      ...product,
+      id: `${activeBranchId}-${product.name}`,
+    })),
+    recentSales: activeBranchData?.recentSales ?? [],
     displayName,
+    activeBranchName: activeBranchData?.name ?? null,
+    canViewAllBranches,
+    branchDashboardData,
   };
 }
 
@@ -318,10 +500,13 @@ export default async function DashboardPage() {
     suppliersWithDebtCount,
     netSupplierBalance,
     topSuppliersWithDebt,
+    branchDashboardData,
     pendingOrders,
     criticalStockProducts,
     recentSales,
     displayName,
+    activeBranchName,
+    canViewAllBranches,
   } = await getDashboardData();
 
   const currentMonth = new Date().toLocaleDateString("es-ES", {
@@ -361,6 +546,11 @@ export default async function DashboardPage() {
             <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
               Resumen {currentMonth}
             </span>
+            {activeBranchName && (
+              <span className="px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
+                Sucursal: {activeBranchName}
+              </span>
+            )}
             {totalDebt > 0 && (
               <span className="px-3 py-1 rounded-full text-xs font-semibold bg-orange-50 text-orange-700 dark:bg-orange-950/40 dark:text-orange-300">
                 Deuda pendiente: ${totalDebt.toLocaleString("es-AR")}
@@ -385,20 +575,123 @@ export default async function DashboardPage() {
             icon={<FaDolly />}
             note="Históricos"
           />
-          <DashboardCard
-            title="Productos Activos"
-            value={productCount}
-            icon={<FaBoxes />}
-            note="En catálogo"
-          />
-          <DashboardCard
-            title="Clientes Activos"
-            value={clientCount}
-            icon={<FaUsers />}
-            note="Registrados"
-          />
+          {canViewAllBranches && (
+            <>
+              <DashboardCard
+                title="Productos Activos"
+                value={productCount}
+                icon={<FaBoxes />}
+                note="En catálogo"
+              />
+              <DashboardCard
+                title="Clientes Activos"
+                value={clientCount}
+                icon={<FaUsers />}
+                note="Registrados"
+              />
+            </>
+          )}
         </div>
       </div>
+
+      {/* Métricas separadas por sucursal */}
+      <section className="space-y-4">
+        <div>
+          <h2 className="text-xl font-bold text-gray-900 dark:text-slate-100">
+            Información por sucursal
+          </h2>
+          <p className="text-sm text-gray-500 dark:text-slate-400">
+            Ventas y operación de cada sucursal asignada
+          </p>
+        </div>
+        {branchDashboardData.length > 0 ? (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+            {branchDashboardData.map((branch) => (
+              <article
+                key={branch.id}
+                className="rounded-2xl border border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm"
+              >
+                <h3 className="text-lg font-bold text-gray-900 dark:text-slate-100 mb-4">
+                  {branch.name}
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/30 p-4">
+                    <p className="text-xs font-semibold uppercase text-emerald-700 dark:text-emerald-300">
+                      Ventas del mes
+                    </p>
+                    <p className="mt-2 text-sm text-gray-700 dark:text-slate-200">
+                      Mostrador: <strong>${branch.sales.toLocaleString("es-AR", { minimumFractionDigits: 2 })}</strong>
+                    </p>
+                    <p className="text-sm text-gray-700 dark:text-slate-200">
+                      Reparto: <strong>${branch.deliverySales.toLocaleString("es-AR", { minimumFractionDigits: 2 })}</strong>
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-orange-50 dark:bg-orange-950/30 p-4">
+                    <p className="text-xs font-semibold uppercase text-orange-700 dark:text-orange-300">
+                      Pedidos pendientes
+                    </p>
+                    <p className="mt-2 text-2xl font-bold text-gray-900 dark:text-slate-100">
+                      {branch.pendingOrders}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-red-50 dark:bg-red-950/30 p-4">
+                    <p className="text-xs font-semibold uppercase text-red-700 dark:text-red-300">
+                      Stock crítico
+                    </p>
+                    {branch.criticalStock.length > 0 ? (
+                      <ul className="mt-2 space-y-1">
+                        {branch.criticalStock.map((product) => (
+                          <li key={product.name} className="text-sm text-gray-700 dark:text-slate-200">
+                            {product.name}: <strong>{product.stock} u.</strong>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-2 text-sm text-gray-600 dark:text-slate-300">Sin productos críticos</p>
+                    )}
+                  </div>
+                  <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 p-4">
+                    <p className="text-xs font-semibold uppercase text-amber-700 dark:text-amber-300">
+                      Deuda de clientes
+                    </p>
+                    <p className="mt-2 text-xl font-bold text-gray-900 dark:text-slate-100">
+                      ${branch.customerDebt.toLocaleString("es-AR", { minimumFractionDigits: 2 })}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-rose-50 dark:bg-rose-950/30 p-4">
+                    <p className="text-xs font-semibold uppercase text-rose-700 dark:text-rose-300">
+                      Deuda a proveedores
+                    </p>
+                    <p className="mt-2 text-xl font-bold text-gray-900 dark:text-slate-100">
+                      ${branch.supplierDebt.toLocaleString("es-AR", { minimumFractionDigits: 2 })}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-blue-50 dark:bg-blue-950/30 p-4">
+                    <p className="text-xs font-semibold uppercase text-blue-700 dark:text-blue-300">
+                      Productos más vendidos
+                    </p>
+                    {branch.topProducts.length > 0 ? (
+                      <ol className="mt-2 space-y-1">
+                        {branch.topProducts.map((product) => (
+                          <li key={`${product.name}-${product.unit}`} className="text-sm text-gray-700 dark:text-slate-200">
+                            {product.name}: <strong>{product.quantity.toLocaleString("es-AR", { maximumFractionDigits: 3 })} {product.unit}</strong>
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="mt-2 text-sm text-gray-600 dark:text-slate-300">Sin ventas este mes</p>
+                    )}
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+            No hay sucursales activas asignadas a tu usuario.
+          </p>
+        )}
+      </section>
 
       {/* Acciones Rápidas */}
       <QuickActionsHeader />
@@ -423,7 +716,7 @@ export default async function DashboardPage() {
                     Balance de Ventas del Mes
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 capitalize">
-                    {currentMonth}
+                    {currentMonth}{activeBranchName ? ` · ${activeBranchName}` : ""}
                   </p>
                 </div>
               </div>
@@ -653,7 +946,7 @@ export default async function DashboardPage() {
                           className="inline-flex items-center gap-1 text-[10px] font-semibold bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 px-2 py-0.5 rounded-full border border-rose-200 dark:border-rose-800/50 truncate max-w-[140px]"
                         >
                           <span className="w-1 h-1 rounded-full bg-rose-400 shrink-0" />
-                          {s.name}: ${(s.debt || 0).toLocaleString("es-AR", { minimumFractionDigits: 0 })}
+                          {s.name}: ${s.debt.toLocaleString("es-AR", { minimumFractionDigits: 0 })}
                         </span>
                       ))}
                     </div>
@@ -685,7 +978,7 @@ export default async function DashboardPage() {
                   Pedidos Pendientes
                 </h2>
                 <p className="text-xs text-gray-500 dark:text-slate-400">
-                  Seguimiento del reparto
+                  Seguimiento del reparto{activeBranchName ? ` · ${activeBranchName}` : ""}
                 </p>
               </div>
             </div>
@@ -743,7 +1036,7 @@ export default async function DashboardPage() {
                   Stock Crítico
                 </h2>
                 <p className="text-xs text-gray-500 dark:text-slate-400">
-                  Productos por reponer
+                  Productos por reponer{activeBranchName ? ` · ${activeBranchName}` : ""}
                 </p>
               </div>
             </div>
@@ -797,7 +1090,7 @@ export default async function DashboardPage() {
                   Últimas Ventas
                 </h2>
                 <p className="text-xs text-gray-500 dark:text-slate-400">
-                  Movimientos recientes
+                  Movimientos recientes{activeBranchName ? ` · ${activeBranchName}` : ""}
                 </p>
               </div>
             </div>

@@ -29,6 +29,10 @@ npm run import:all
 Documentacion adicional:
 - `scripts/EXPORT_MIGRATION_README.md`
 
+## Modo offline
+
+FrontStock prepara automaticamente el catalogo y las pantallas offline al iniciar sesion o cambiar de sucursal. Permite dejar ventas, pedidos, altas/ediciones de productos y acciones de reparto pendientes en el dispositivo para sincronizarlos cuando vuelva internet. Reparto permite tomar pedidos con datos locales preparados; el login offline recupera una sesion iniciada previamente y no valida credenciales nuevas. Sigue la guia de preparacion y limites en [docs/GUIA_MODO_OFFLINE.md](docs/GUIA_MODO_OFFLINE.md). Para ventas por peso con modo offline, aplica `sql/12_bulk_food_inventory.sql` antes de `sql/11_offline_sync.sql` en Supabase, después de las migraciones vigentes de ventas y anulaciones.
+
 ## Estructura del repositorio
 
 ```text

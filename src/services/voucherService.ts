@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabaseClient";
+import { cacheOfflineSnapshot, loadOfflineSnapshot } from "@/lib/offlineStorage";
 import { 
   VoucherType, 
   TaxRate, 
@@ -87,38 +88,86 @@ export const calculateVoucherTaxes = (
 // Repository functions (Database boundary)
 export const voucherRepository = {
   async getVoucherTypes(): Promise<VoucherType[]> {
-    const { data, error } = await supabase
-      .from("voucher_types")
-      .select("*")
-      .order("name");
-    if (error) throw error;
-    return data || [];
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError) throw sessionError;
+    const userId = sessionData.session?.user.id;
+    try {
+      const { data, error } = await supabase
+        .from("voucher_types")
+        .select("*")
+        .order("name");
+      if (error) throw error;
+      if (userId) await cacheOfflineSnapshot(userId, "voucherTypes", data || []);
+      return data || [];
+    } catch (error) {
+      if (userId) {
+        try {
+          const cached = await loadOfflineSnapshot<VoucherType[]>(userId, "voucherTypes");
+          if (cached) return cached;
+        } catch (cacheError) {
+          console.error("No se pudo leer la copia offline de comprobantes:", cacheError);
+        }
+      }
+      throw error;
+    }
   },
 
   async getTaxRates(): Promise<TaxRate[]> {
-    const { data, error } = await supabase
-      .from("tax_rates")
-      .select("*")
-      .order("rate", { ascending: false });
-    if (error) throw error;
-    return data || [];
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError) throw sessionError;
+    const userId = sessionData.session?.user.id;
+    try {
+      const { data, error } = await supabase
+        .from("tax_rates")
+        .select("*")
+        .order("rate", { ascending: false });
+      if (error) throw error;
+      if (userId) await cacheOfflineSnapshot(userId, "taxRates", data || []);
+      return data || [];
+    } catch (error) {
+      if (userId) {
+        try {
+          const cached = await loadOfflineSnapshot<TaxRate[]>(userId, "taxRates");
+          if (cached) return cached;
+        } catch (cacheError) {
+          console.error("No se pudo leer la copia offline de alícuotas:", cacheError);
+        }
+      }
+      throw error;
+    }
   },
 
   async getCompanySettings(): Promise<CompanySettings> {
-    const { data, error } = await supabase
-      .from("settings")
-      .select("key, value");
-    if (error) throw error;
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError) throw sessionError;
+    const userId = sessionData.session?.user.id;
+    try {
+      const { data, error } = await supabase
+        .from("settings")
+        .select("key, value");
+      if (error) throw error;
 
-    const settings: CompanySettings = {};
-    if (data) {
-      for (const row of data) {
-        if (row.key.startsWith("business_")) {
-          settings[row.key as keyof CompanySettings] = row.value || "";
+      const settings: CompanySettings = {};
+      if (data) {
+        for (const row of data) {
+          if (row.key.startsWith("business_")) {
+            settings[row.key as keyof CompanySettings] = row.value || "";
+          }
         }
       }
+      if (userId) await cacheOfflineSnapshot(userId, "companySettings", settings);
+      return settings;
+    } catch (error) {
+      if (userId) {
+        try {
+          const cached = await loadOfflineSnapshot<CompanySettings>(userId, "companySettings");
+          if (cached) return cached;
+        } catch (cacheError) {
+          console.error("No se pudo leer la copia offline de configuración:", cacheError);
+        }
+      }
+      throw error;
     }
-    return settings;
   },
 
   async saveCompanySettings(settings: CompanySettings): Promise<void> {

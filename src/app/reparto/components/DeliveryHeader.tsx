@@ -12,6 +12,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 interface DeliveryHeaderProps {
   currentUser: User | null;
   pendingOrdersCount: number;
+  isOnline: boolean;
   view: string;
   setView: (view: string) => void;
   onLogout: () => void;
@@ -20,6 +21,7 @@ interface DeliveryHeaderProps {
 export default function DeliveryHeader({
   currentUser,
   pendingOrdersCount,
+  isOnline,
   view,
   setView,
   onLogout,
@@ -56,11 +58,15 @@ export default function DeliveryHeader({
               {currentUser?.email?.split("@")[0]}
             </span>
           </div>
+          <span className={`rounded-full px-2.5 py-1 text-[9px] font-black uppercase tracking-wider ${isOnline ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300" : "bg-amber-100 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300"}`}>
+            {isOnline ? "En línea" : "Offline"}
+          </span>
           <ThemeToggle />
           <button
             onClick={onLogout}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 font-extrabold rounded-xl transition-all duration-200"
-            title="Cerrar Sesión"
+            disabled={!isOnline}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 font-extrabold rounded-xl transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-40"
+            title={isOnline ? "Cerrar sesión" : "Conectate antes de cerrar sesión para conservar el acceso offline"}
           >
             <FaSignOutAlt className="text-sm" />
             <span className="hidden sm:inline">Salir</span>
@@ -73,7 +79,7 @@ export default function DeliveryHeader({
         <div className="max-w-7xl mx-auto flex gap-1.5 p-1 bg-slate-100/80 dark:bg-slate-900/60 rounded-2xl border border-slate-200/20 dark:border-slate-850/40">
           <button
             onClick={() => setView("new_order")}
-            className={`flex-1 py-2 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-center gap-2 ${
+            className={`flex-1 py-2 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed ${
               view === "new_order"
                 ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-sm border border-slate-200/30 dark:border-slate-700/30"
                 : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
@@ -86,7 +92,7 @@ export default function DeliveryHeader({
 
           <button
             onClick={() => setView("daily")}
-            className={`flex-1 py-2 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-center gap-2 relative ${
+            className={`flex-1 py-2 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-center gap-2 relative disabled:opacity-40 disabled:cursor-not-allowed ${
               view === "daily"
                 ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-sm border border-slate-200/30 dark:border-slate-700/30"
                 : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
@@ -104,7 +110,8 @@ export default function DeliveryHeader({
 
           <button
             onClick={() => setView("history")}
-            className={`flex-1 py-2 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-center gap-2 ${
+            disabled={!isOnline}
+            className={`flex-1 py-2 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed ${
               view === "history"
                 ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-sm border border-slate-200/30 dark:border-slate-700/30"
                 : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
@@ -116,6 +123,7 @@ export default function DeliveryHeader({
 
           <button
             onClick={() => setView("debtors")}
+            disabled={!isOnline}
             className={`flex-1 py-2 rounded-xl text-xs font-black transition-all duration-200 flex items-center justify-center gap-2 ${
               view === "debtors"
                 ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-sm border border-slate-200/30 dark:border-slate-700/30"

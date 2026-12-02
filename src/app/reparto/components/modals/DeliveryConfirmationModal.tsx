@@ -8,6 +8,7 @@ import {
 } from "react-icons/fa";
 import { Database } from "@/lib/database.types";
 import toast from "react-hot-toast";
+import { cacheOfflineSnapshot, loadOfflineSnapshot } from "@/lib/offlineStorage";
 
 type Customer = Database["public"]["Tables"]["customers"]["Row"];
 type Order = {
@@ -27,6 +28,8 @@ type Order = {
 interface DeliveryConfirmationModalProps {
   isOpen: boolean;
   order: Order | null;
+  userId: string | null;
+  branchId: number | null;
   onClose: () => void;
   onConfirm: (
     orderId: string,
@@ -43,6 +46,8 @@ interface DeliveryConfirmationModalProps {
 export default function DeliveryConfirmationModal({
   isOpen,
   order,
+  userId,
+  branchId,
   onClose,
   onConfirm,
 }: DeliveryConfirmationModalProps) {
@@ -57,24 +62,54 @@ export default function DeliveryConfirmationModal({
   const [debtOrderId, setDebtOrderId] = useState("");
 
   useEffect(() => {
-    if (order) {
+    if (isOpen && order && userId && branchId) {
       setAmountPaid(order.total_amount.toFixed(2));
       setPaymentMethod("efectivo");
       setDebtOrderId("");
       void (async () => {
         const { supabase } = await import("@/lib/supabaseClient");
-        const { data } = await supabase
-          .from("orders")
-          .select("id, created_at, amount_pending")
-          .eq("customer_id", order.customer_id)
-          .neq("id", order.id)
-          .neq("status", "cancelado")
-          .gt("amount_pending", 0)
-          .order("created_at", { ascending: true });
-        setPendingOrders((data || []) as typeof pendingOrders);
+        const debtKey = `deliveryDebtOrders:${branchId}`;
+        try {
+          if (!navigator.onLine) {
+            const cached = await loadOfflineSnapshot<
+              { id: string; customer_id: string; created_at: string; amount_pending: number }[]
+            >(userId, debtKey);
+            if (!cached) throw new Error("No hay una copia offline de las deudas de reparto.");
+            setPendingOrders(cached.filter((debt) =>
+              debt.customer_id === order.customer_id && debt.id !== order.id
+            ));
+            return;
+          }
+
+          const { data, error } = await supabase
+            .from("orders")
+            .select("id, customer_id, created_at, amount_pending")
+            .eq("branch_id", branchId)
+            .eq("customer_id", order.customer_id)
+            .neq("id", order.id)
+            .neq("status", "cancelado")
+            .gt("amount_pending", 0)
+            .order("created_at", { ascending: true });
+          if (error) throw error;
+          const debts = data ?? [];
+          setPendingOrders(debts as typeof pendingOrders);
+          await cacheOfflineSnapshot(userId, debtKey, debts);
+        } catch (error) {
+          const cached = await loadOfflineSnapshot<
+            { id: string; customer_id: string; created_at: string; amount_pending: number }[]
+          >(userId, debtKey);
+          if (cached) {
+            setPendingOrders(cached.filter((debt) =>
+              debt.customer_id === order.customer_id && debt.id !== order.id
+            ));
+          } else {
+            console.error("[DeliveryConfirmationModal] No se pudieron cargar las deudas del cliente:", error);
+            setPendingOrders([]);
+          }
+        }
       })();
     }
-  }, [order]);
+  }, [branchId, isOpen, order, userId]);
 
   useEffect(() => {
     if (paymentMethod === "cuenta_corriente") {
@@ -103,6 +138,13 @@ export default function DeliveryConfirmationModal({
 
     if (paid < 0 || paid > order.total_amount) {
       toast.error("El monto recibido no puede superar el total del pedido.");
+      setIsDelivering(false);
+      return;
+    }
+
+    const selectedDebt = pendingOrders.find((pendingOrder) => pendingOrder.id === debtOrderId);
+    if (selectedDebt && paid > selectedDebt.amount_pending) {
+      toast.error("El monto recibido supera el saldo de la factura anterior.");
       setIsDelivering(false);
       return;
     }

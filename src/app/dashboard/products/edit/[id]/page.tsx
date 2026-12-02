@@ -20,6 +20,9 @@ import {
 } from "react-icons/fa";
 import toast from "react-hot-toast";
 import { useBranch } from "@/contexts/BranchContext";
+import { loadOfflineSnapshot, saveOfflineSnapshot } from "@/lib/offlineStorage";
+import { submitOfflineOperation } from "@/lib/offlineSync";
+import type { BranchProduct } from "@/lib/offlineCatalog";
 
 type Product = Database["public"]["Tables"]["products"]["Row"];
 
@@ -34,15 +37,21 @@ export default function EditProductPage() {
   const [branches, setBranches] = useState<Array<{ id: number; name: string }>>([]);
   const [branchStocks, setBranchStocks] = useState<Record<number, number>>({});
   const [initialBranchStocks, setInitialBranchStocks] = useState<Record<number, number>>({});
+  const [branchLooseStocks, setBranchLooseStocks] = useState<Record<number, number>>({});
+  const [initialBranchLooseStocks, setInitialBranchLooseStocks] = useState<Record<number, number>>({});
 
   const [sku, setSku] = useState("");
   const [name, setName] = useState("");
   const [costPrice, setCostPrice] = useState("");
   const [priceMinorista, setPriceMinorista] = useState("");
   const [priceMayorista, setPriceMayorista] = useState("");
+  const [sellsByWeight, setSellsByWeight] = useState(false);
+  const [bagWeightKg, setBagWeightKg] = useState("");
+  const [bulkPriceMinorista, setBulkPriceMinorista] = useState("");
+  const [bulkPriceMayorista, setBulkPriceMayorista] = useState("");
   const [stock, setStock] = useState("");
-  const [brands, setBrands] = useState<any[]>([]);
-  const [categories, setCategories] = useState<any[]>([]);
+  const [brands, setBrands] = useState<Array<{ id: number; name: string }>>([]);
+  const [categories, setCategories] = useState<Array<{ id: number; name: string }>>([]);
   const [selectedBrand, setSelectedBrand] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("");
 
@@ -55,37 +64,156 @@ export default function EditProductPage() {
 
   useEffect(() => {
     const fetchData = async () => {
-      const { data: brandsData } = await supabase
-        .from("brands")
-        .select("*")
-        .order("name");
-      const { data: categoriesData } = await supabase
-        .from("categories")
-        .select("*")
-        .order("name");
-      const { data: productsData } = await supabase
-        .from("products")
-        .select("id, name")
-        .order("name");
+      try {
+        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        const userId = session?.user.id;
+        if (!navigator.onLine) {
+          if (!userId) throw new Error("No hay sesión para cargar los datos offline.");
+          const cached = await loadOfflineSnapshot<{
+            brands: { id: number; name: string }[];
+            categories: { id: number; name: string }[];
+            products: { id: string; name: string }[];
+          }>(userId, "productFormData");
+          if (!cached) throw new Error("No hay datos de productos preparados para trabajar offline.");
+          setBrands(cached.brands);
+          setCategories(cached.categories);
+          setProductList(cached.products);
+          return;
+        }
 
-      if (brandsData) setBrands(brandsData);
-      if (categoriesData) setCategories(categoriesData);
-      if (productsData) setProductList(productsData);
+        const [brandsResult, categoriesResult, productsResult] = await Promise.all([
+          supabase.from("brands").select("*").order("name"),
+          supabase.from("categories").select("*").order("name"),
+          supabase.from("products").select("id, name").order("name"),
+        ]);
+        if (brandsResult.error) throw brandsResult.error;
+        if (categoriesResult.error) throw categoriesResult.error;
+        if (productsResult.error) throw productsResult.error;
+        const formData = {
+          brands: brandsResult.data ?? [],
+          categories: categoriesResult.data ?? [],
+          products: productsResult.data ?? [],
+        };
+        setBrands(formData.brands);
+        setCategories(formData.categories);
+        setProductList(formData.products);
+        if (userId) await saveOfflineSnapshot(userId, "productFormData", formData);
+      } catch (error) {
+        if (!navigator.onLine) {
+          try {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (session?.user.id) {
+              const cached = await loadOfflineSnapshot<{
+                brands: { id: number; name: string }[];
+                categories: { id: number; name: string }[];
+                products: { id: string; name: string }[];
+              }>(session.user.id, "productFormData");
+              if (cached) {
+                setBrands(cached.brands);
+                setCategories(cached.categories);
+                setProductList(cached.products);
+                return;
+              }
+            }
+          } catch (cacheError) {
+            console.error("[EditProductPage] No se pudieron recuperar los datos auxiliares offline:", cacheError);
+          }
+        }
+        console.error("[EditProductPage] Error cargando datos auxiliares:", error);
+        toast.error(error instanceof Error ? error.message : "No se pudieron cargar los datos auxiliares.");
+      }
     };
-    fetchData();
+    void fetchData();
   }, []);
 
   useEffect(() => {
     const fetchProduct = async () => {
       if (!id) return;
 
-      const [productRes, branchesRes, branchStockRes] = await Promise.all([
-        supabase.from("products").select("*").eq("id", id).single(),
-        (supabase as any).from("branches").select("id, name, is_active").eq("is_active", true).order("id", { ascending: true }),
-        (supabase as any).from("branch_stock").select("branch_id, stock").eq("product_id", id),
-      ]);
+      let data: Product | null = null;
+      let activeBranches: Array<{ id: number; name: string }> = [];
+      let stockRows: Array<{
+        branch_id: number;
+        stock: number | null;
+        loose_stock_grams: number | null;
+      }> = [];
+      try {
+        if (!navigator.onLine) {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          const userId = session?.user.id;
+          if (!userId) throw new Error("No hay sesión para cargar el producto offline.");
+          const [cachedProducts, cachedBranches, cachedStocks] = await Promise.all([
+            loadOfflineSnapshot<Product[]>(userId, "products"),
+            loadOfflineSnapshot<Array<{ id: number; name: string }>>(userId, "branches"),
+            loadOfflineSnapshot<Array<{
+              branch_id: number;
+              product_id: string;
+              stock: number | null;
+              loose_stock_grams?: number | null;
+            }>>(userId, "branchStocks"),
+          ]);
+          data = cachedProducts?.find((item) => item.id === id) ?? null;
+          activeBranches = cachedBranches ?? [];
+          stockRows = (cachedStocks ?? [])
+            .filter((row) => row.product_id === id)
+            .map(({ branch_id, stock, loose_stock_grams }) => ({
+              branch_id,
+              stock,
+              loose_stock_grams: loose_stock_grams ?? 0,
+            }));
+          if (!data || !cachedBranches || !cachedStocks) {
+            throw new Error("No hay una copia offline de este producto. Conectate y prepará los datos offline.");
+          }
+        } else {
+          const [productRes, branchesRes, branchStockRes] = await Promise.all([
+            supabase.from("products").select("*").eq("id", id).single(),
+            (supabase as any).from("branches").select("id, name, is_active").eq("is_active", true).order("id", { ascending: true }),
+            (supabase as any).from("branch_stock").select("branch_id, stock, loose_stock_grams").eq("product_id", id),
+          ]);
+          if (productRes.error) throw productRes.error;
+          if (branchesRes.error) throw branchesRes.error;
+          if (branchStockRes.error) throw branchStockRes.error;
+          data = productRes.data;
+          activeBranches = (branchesRes.data ?? []) as Array<{ id: number; name: string }>;
+          stockRows = (branchStockRes.data ?? []) as Array<{
+            branch_id: number;
+            stock: number | null;
+            loose_stock_grams: number | null;
+          }>;
+          const { data: { session } } = await supabase.auth.getSession();
+          if (session?.user.id) {
+            const cachedStocks = await loadOfflineSnapshot<
+              Array<{
+                branch_id: number;
+                product_id: string;
+                stock: number | null;
+                loose_stock_grams?: number | null;
+              }>
+            >(session.user.id, "branchStocks");
+            const updatedStocks = [
+              ...(cachedStocks ?? []).filter((row) => row.product_id !== id),
+              ...(branchStockRes.data ?? []).map((row: {
+                branch_id: number;
+                product_id: string;
+                stock: number | null;
+                loose_stock_grams: number | null;
+              }) => row),
+            ];
+            await Promise.all([
+              saveOfflineSnapshot(session.user.id, "branches", activeBranches),
+              saveOfflineSnapshot(session.user.id, "branchStocks", updatedStocks),
+            ]);
+          }
+        }
+      } catch (error) {
+        console.error("Error fetching product:", error);
+        toast.error(error instanceof Error ? error.message : "No se pudo cargar el producto.");
+        router.push("/dashboard/products");
+        return;
+      }
 
-      const data = productRes.data;
       if (data) {
         setProduct(data);
         setSku(data.sku);
@@ -93,22 +221,27 @@ export default function EditProductPage() {
         setCostPrice(data.cost_price?.toString() || "");
         setPriceMinorista(data.price_minorista?.toString() || "");
         setPriceMayorista(data.price_mayorista?.toString() || "");
+        setSellsByWeight(Boolean(data.sells_by_weight));
+        setBagWeightKg(data.bag_weight_grams ? (data.bag_weight_grams / 1000).toString() : "");
+        setBulkPriceMinorista(data.bulk_price_minorista?.toString() || "");
+        setBulkPriceMayorista(data.bulk_price_mayorista?.toString() || "");
         setStock(data.stock?.toString() || "0");
         setSelectedBrand(data.brand_id?.toString() || "");
         setSelectedCategory(data.category_id?.toString() || "");
 
-        const activeBranches = (branchesRes.data ?? []) as Array<{ id: number; name: string }>;
-        const stockRows = (branchStockRes.data ?? []) as Array<{ branch_id: number; stock: number | null }>;
-
         setBranches(activeBranches);
 
         const stocksMap: Record<number, number> = {};
+        const looseStocksMap: Record<number, number> = {};
         activeBranches.forEach((b) => {
           const found = stockRows.find((row) => Number(row.branch_id) === Number(b.id));
           stocksMap[b.id] = found ? Number(found.stock ?? 0) : 0;
+          looseStocksMap[b.id] = found ? Number(found.loose_stock_grams ?? 0) / 1000 : 0;
         });
         setBranchStocks(stocksMap);
         setInitialBranchStocks(stocksMap);
+        setBranchLooseStocks(looseStocksMap);
+        setInitialBranchLooseStocks(looseStocksMap);
 
         if (data.promotion) {
           const p = data.promotion as any;
@@ -118,7 +251,7 @@ export default function EditProductPage() {
           setPromoGiftProductId(p.giftProductId || "same");
         }
       } else {
-        console.error("Error fetching product:", productRes.error);
+        console.error("No se encontró el producto en la sucursal o en la copia offline.");
         router.push("/dashboard/products");
       }
     };
@@ -139,6 +272,18 @@ export default function EditProductPage() {
       const giftQty = parseInt(promoGiftQty, 10);
       if (isNaN(buyQty) || buyQty <= 0 || isNaN(giftQty) || giftQty <= 0) {
         toast.error("Los valores 'Cada X unidades' y 'Regalar Y unidades' deben ser enteros mayores a 0.");
+        return;
+      }
+    }
+    if (sellsByWeight) {
+      const bagWeight = Number(bagWeightKg);
+      if (!Number.isFinite(bagWeight) || bagWeight <= 0) {
+        toast.error("Indica un peso de bolsa mayor a cero.");
+        return;
+      }
+      if (!bulkPriceMinorista || Number(bulkPriceMinorista) < 0 ||
+          !bulkPriceMayorista || Number(bulkPriceMayorista) < 0) {
+        toast.error("Indica los precios minorista y mayorista por kg.");
         return;
       }
     }
@@ -164,72 +309,145 @@ export default function EditProductPage() {
         ? branches.reduce((sum, b) => sum + (Number(branchStocks[b.id]) || 0), 0)
         : parseInt(stock, 10) || 0;
 
-      const updateData: any = {
+      if (!product) throw new Error("No se pudo determinar el producto que se va a actualizar.");
+      const updateData = {
         sku,
         name,
         cost_price: costPrice ? parseFloat(costPrice) : null,
         price_minorista: parseFloat(priceMinorista),
         price_mayorista: parseFloat(priceMayorista),
+        sells_by_weight: sellsByWeight,
+        bag_weight_grams: sellsByWeight ? Math.round(Number(bagWeightKg) * 1000) : null,
+        bulk_price_minorista: sellsByWeight ? parseFloat(bulkPriceMinorista) : null,
+        bulk_price_mayorista: sellsByWeight ? parseFloat(bulkPriceMayorista) : null,
         stock: totalStock,
         brand_id: selectedBrand ? parseInt(selectedBrand) : null,
         category_id: selectedCategory ? parseInt(selectedCategory) : null,
         promotion: promotionPayload,
       };
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.user.id) throw new Error("No se pudo validar la sesión para actualizar el producto.");
+      const branchList = branches.length > 0 ? branches : activeBranch ? [activeBranch] : [];
+      const requestId = crypto.randomUUID();
+      const productChanges = {
+        ...updateData,
+        barcode: product.barcode ?? null,
+      };
+      const operationPayload = {
+        profile_id: session.user.id,
+        product_id: id,
+        product: productChanges,
+        expected: {
+          sku: product.sku,
+          barcode: product.barcode ?? null,
+          name: product.name,
+          price_minorista: product.price_minorista,
+          price_mayorista: product.price_mayorista,
+          cost_price: product.cost_price,
+          brand_id: product.brand_id,
+          category_id: product.category_id,
+          promotion: product.promotion ?? null,
+          sells_by_weight: Boolean(product.sells_by_weight),
+          bag_weight_grams: product.bag_weight_grams ?? null,
+          bulk_price_minorista: product.bulk_price_minorista ?? null,
+          bulk_price_mayorista: product.bulk_price_mayorista ?? null,
+        },
+        total_stock: totalStock,
+        branch_stocks: branchList.map((branch) => ({
+          branch_id: branch.id,
+          branch_name: branch.name,
+          expected_stock: Number(initialBranchStocks[branch.id]) || 0,
+          stock: Number(branchStocks[branch.id]) || 0,
+          expected_loose_stock_grams: Math.round((Number(initialBranchLooseStocks[branch.id]) || 0) * 1000),
+          loose_stock_grams: Math.round((Number(branchLooseStocks[branch.id]) || 0) * 1000),
+        })),
+      };
+      const submission = await submitOfflineOperation({
+        id: requestId,
+        userId: session.user.id,
+        branchId: activeBranch?.id ?? null,
+        type: "product_update",
+        payload: operationPayload,
+      });
 
-      const { error: updateError } = await supabase
-        .from("products")
-        .update(updateData)
-        .eq("id", id);
-
-      if (updateError) throw updateError;
-
-      // Actualizar branch_stock para cada sucursal de forma individual
-      if (branches.length > 0) {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-
-        for (const b of branches) {
-          const newQty = Number(branchStocks[b.id]) || 0;
-          const oldQty = Number(initialBranchStocks[b.id]) || 0;
-
-          const { error: branchStockError } = await (supabase as any)
-            .from("branch_stock")
-            .upsert(
-              {
-                branch_id: b.id,
-                product_id: id,
-                stock: newQty,
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: "branch_id,product_id" }
-            );
-
-          if (branchStockError) {
-            console.error(`Error actualizando stock para sucursal ${b.name}:`, branchStockError);
+      if (submission.queued) {
+        try {
+          const updatedProduct = { ...product, ...productChanges, stock: totalStock };
+          const [cachedProducts, cachedStocks] = await Promise.all([
+            loadOfflineSnapshot<Record<string, unknown>[]>(session.user.id, "products"),
+            loadOfflineSnapshot<Array<{
+              branch_id: number;
+              product_id: string;
+              stock: number | null;
+              loose_stock_grams?: number | null;
+            }>>(session.user.id, "branchStocks"),
+          ]);
+          if (cachedProducts) {
+            await saveOfflineSnapshot(session.user.id, "products", cachedProducts.map((item) => item.id === id ? updatedProduct : item));
           }
-
-          const diff = newQty - oldQty;
-          if (diff !== 0) {
-            await (supabase as any).from("stock_movements").insert({
-              product_id: id,
-              branch_id: b.id,
-              user_id: user?.id || null,
-              movement_type: "ajuste_manual",
-              quantity: diff,
-              previous_stock: oldQty,
-              new_stock: newQty,
-              notes: `Ajuste manual desde edición de producto (${b.name})`,
+          if (cachedStocks) {
+            const nextStocks = cachedStocks.filter((row) => row.product_id !== id);
+            for (const branch of branchList) {
+              nextStocks.push({
+                branch_id: branch.id,
+                product_id: id,
+                stock: Number(branchStocks[branch.id]) || 0,
+                loose_stock_grams: Math.round((Number(branchLooseStocks[branch.id]) || 0) * 1000),
+              });
+            }
+            await saveOfflineSnapshot(session.user.id, "branchStocks", nextStocks);
+          }
+          const cachedFormData = await loadOfflineSnapshot<{
+            brands: { id: number; name: string }[];
+            categories: { id: number; name: string }[];
+            products: { id: string; name: string }[];
+          }>(session.user.id, "productFormData");
+          if (cachedFormData) {
+            await saveOfflineSnapshot(session.user.id, "productFormData", {
+              ...cachedFormData,
+              products: cachedFormData.products.map((item) =>
+                item.id === id ? { id, name } : item
+              ),
             });
           }
+          for (const branch of branchList) {
+            const cachedBranchProducts = await loadOfflineSnapshot<BranchProduct[]>(
+              session.user.id,
+              `branchProducts:${branch.id}`
+            );
+            if (cachedBranchProducts) {
+              await saveOfflineSnapshot(
+                session.user.id,
+                `branchProducts:${branch.id}`,
+                cachedBranchProducts.map((item) =>
+                  item.id === id
+                    ? {
+                        ...updatedProduct,
+                        stock: Number(branchStocks[branch.id]) || 0,
+                        loose_stock_grams: Math.round((Number(branchLooseStocks[branch.id]) || 0) * 1000),
+                      }
+                    : item
+                )
+              );
+            }
+          }
+        } catch (cacheError) {
+          console.error("[EditProductPage] No se pudo actualizar la copia local del producto:", cacheError);
+          toast.error("La edición quedó pendiente, pero no se pudo actualizar el catálogo offline.");
         }
+        toast.success("Edición guardada en este dispositivo. Queda pendiente de sincronización.", {
+          id: loadingToast,
+        });
+      } else {
+        toast.success("✅ Producto actualizado exitosamente", { id: loadingToast });
       }
-
-      toast.success("✅ Producto actualizado exitosamente", {
-        id: loadingToast,
-      });
-      router.push("/dashboard/products");
-      router.refresh();
+      if (submission.queued) {
+        window.location.assign("/dashboard/products");
+      } else {
+        router.push("/dashboard/products");
+        router.refresh();
+      }
     } catch (error: any) {
       console.error("Error updating product:", error);
       toast.error(`Error al actualizar: ${error.message}`, {
@@ -474,6 +692,64 @@ export default function EditProductPage() {
               </div>
             </div>
 
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 dark:border-amber-900/50 dark:bg-amber-950/20">
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+                <input
+                  type="checkbox"
+                  checked={sellsByWeight}
+                  onChange={(e) => setSellsByWeight(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                />
+                Permitir venta suelta por peso
+              </label>
+              <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                El stock cerrado se controla en bolsas; el suelto se guarda en gramos por sucursal.
+              </p>
+              {sellsByWeight && (
+                <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Peso por bolsa (kg) *</label>
+                    <input
+                      type="number"
+                      min="0.001"
+                      step="0.001"
+                      required
+                      value={bagWeightKg}
+                      onChange={(e) => setBagWeightKg(e.target.value)}
+                      placeholder="Ej: 15"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Precio suelto minorista / kg *</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      required
+                      value={bulkPriceMinorista}
+                      onChange={(e) => setBulkPriceMinorista(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Precio suelto mayorista / kg *</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      required
+                      value={bulkPriceMayorista}
+                      onChange={(e) => setBulkPriceMayorista(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* SECCIÓN STOCK POR SUCURSAL */}
             <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
@@ -487,7 +763,8 @@ export default function EditProductPage() {
                   </p>
                 </div>
                 <span className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800/40 w-fit">
-                  Total consolidado: {branches.reduce((acc, b) => acc + (Number(branchStocks[b.id]) || 0), 0)} unidades
+                  Total cerrado: {branches.reduce((acc, b) => acc + (Number(branchStocks[b.id]) || 0), 0)} bolsas
+                  {sellsByWeight && ` · Suelto: ${branches.reduce((acc, b) => acc + (Number(branchLooseStocks[b.id]) || 0), 0).toLocaleString("es-AR", { maximumFractionDigits: 3 })} kg`}
                 </span>
               </div>
 
@@ -548,6 +825,25 @@ export default function EditProductPage() {
                             unidades
                           </span>
                         </div>
+                        {sellsByWeight && (
+                          <label className="mt-3 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                            Stock suelto (kg)
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.001"
+                              value={branchLooseStocks[b.id] ?? 0}
+                              onChange={(e) => {
+                                const value = Number(e.target.value);
+                                setBranchLooseStocks((prev) => ({
+                                  ...prev,
+                                  [b.id]: Number.isFinite(value) ? Math.max(0, value) : 0,
+                                }));
+                              }}
+                              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-amber-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                          </label>
+                        )}
                       </div>
                     );
                   })}

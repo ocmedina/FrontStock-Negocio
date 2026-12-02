@@ -23,11 +23,6 @@ export default function CartList({
   customerType,
 }: CartListProps) {
   const isWholesale = isWholesaleCustomer(customerType);
-  const totalItems = cart.reduce((acc, item) => {
-    const promo = getAppliedPromotion(item.quantity, item);
-    return acc + item.quantity + (promo?.totalGiftQuantity || 0);
-  }, 0);
-
   if (cart.length === 0) {
     return (
       <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-gray-100 dark:border-slate-800 overflow-hidden">
@@ -37,7 +32,7 @@ export default function CartList({
               Carrito
             </h3>
             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              0 items
+              0 líneas
             </span>
           </div>
         </div>
@@ -58,7 +53,7 @@ export default function CartList({
             Carrito
           </h3>
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            {totalItems} unidades totales
+            {cart.length} {cart.length === 1 ? "línea" : "líneas"}
           </span>
         </div>
       </div>
@@ -88,20 +83,34 @@ export default function CartList({
               const price =
                 item.customPrice !== undefined
                   ? item.customPrice
-                  : getCustomerProductPrice(item, customerType);
+                  : item.salePresentation === "bulk"
+                    ? Number(isWholesale
+                      ? item.bulk_price_mayorista
+                      : item.bulk_price_minorista) || 0
+                    : getCustomerProductPrice(item, customerType);
 
-              const promo = getAppliedPromotion(item.quantity, item);
+              const isBulk = item.salePresentation === "bulk";
+              const saleQuantity = isBulk
+                ? Number(item.bulkWeightGrams ?? 0) / 1000
+                : item.quantity;
+              const promo = isBulk ? null : getAppliedPromotion(item.quantity, item);
               const giftQty = promo?.totalGiftQuantity || 0;
+              const itemKey = item.cartLineId ?? item.id;
 
               return (
                 <tr
-                  key={item.id}
+                  key={itemKey}
                   className="hover:bg-gray-50 dark:hover:bg-slate-800 dark:bg-slate-950 transition-colors group"
                 >
                   <td className="px-6 py-4">
                     <div className="flex flex-col gap-1">
                       <span className="font-semibold text-gray-900 dark:text-slate-50">
                         {item.name}
+                        {isBulk && (
+                          <span className="ml-2 rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                            Suelto
+                          </span>
+                        )}
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
                         {item.sku && (
@@ -111,17 +120,23 @@ export default function CartList({
                         )}
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                            item.stock <= 0
+                            isBulk
+                              ? (Number(item.loose_stock_grams ?? 0) + Number(item.stock ?? 0) * Number(item.bag_weight_grams ?? 0)) <= 0
+                                ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400 border border-rose-200 dark:border-rose-900"
+                                : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                              : item.stock <= 0
                               ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400 border border-rose-200 dark:border-rose-900 animate-pulse"
                               : item.stock < (item.quantity + giftQty)
                               ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400 border border-amber-300 dark:border-amber-900"
                               : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
                           }`}
                         >
-                          Stock: {item.stock} disp.
-                          {item.stock < (item.quantity + giftQty) && " ⚠️ Insuficiente"}
+                          {isBulk
+                            ? `Disponible suelto: ${((Number(item.loose_stock_grams ?? 0) + Number(item.stock ?? 0) * Number(item.bag_weight_grams ?? 0)) / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} kg`
+                            : `Stock: ${item.stock} bolsas`}
+                          {!isBulk && item.stock < (item.quantity + giftQty) && " ⚠️ Insuficiente"}
                         </span>
-                        {item.promotion?.enabled && (
+                        {!isBulk && item.promotion?.enabled && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">
                             <FaGift size={10} /> Cada {item.promotion.buyQuantity}, regalar {item.promotion.giftQuantity}
                           </span>
@@ -129,7 +144,7 @@ export default function CartList({
                       </div>
                       {giftQty > 0 && (
                         <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-1 rounded-lg border border-emerald-100 dark:border-emerald-900/50 mt-0.5">
-                          <span className="font-bold">{item.quantity} unidades cobradas</span> + <span className="font-bold">{giftQty} unidades de regalo</span>
+                          <span className="font-bold">{item.quantity} bolsas cobradas</span> + <span className="font-bold">{giftQty} unidades de regalo</span>
                         </div>
                       )}
                     </div>
@@ -138,22 +153,26 @@ export default function CartList({
                     <div className="flex flex-col items-center gap-1">
                       <div className="flex justify-center items-center gap-2">
                         <button
-                          onClick={() => onUpdateQuantity(item.id, -1)}
+                          onClick={() => onUpdateQuantity(itemKey, -1)}
                           className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded transition-colors"
                         >
                           <FaMinus size={12} />
                         </button>
                         <span className="w-8 text-center font-bold text-gray-800 dark:text-slate-100 text-sm">
-                          {item.quantity}
+                          {isBulk
+                            ? `${(Number(item.bulkWeightGrams ?? 0) / 1000).toLocaleString("es-AR", { maximumFractionDigits: 3 })} kg`
+                            : item.quantity}
                         </span>
                         <button
-                          onClick={() => onUpdateQuantity(item.id, 1)}
+                          onClick={() => onUpdateQuantity(itemKey, 1)}
                           className="p-1.5 text-gray-400 hover:text-green-500 hover:bg-green-50 dark:hover:bg-green-950/30 rounded transition-colors"
                         >
                           <FaPlus size={12} />
                         </button>
                       </div>
-                      {giftQty > 0 ? (
+                      {isBulk ? (
+                        <span className="text-[10px] text-slate-500">Ajuste de 100 g por toque</span>
+                      ) : giftQty > 0 ? (
                         <div className="flex flex-col items-center text-[10px]">
                           <span className="font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
                             <FaGift size={10} /> +{giftQty} regalo
@@ -177,9 +196,9 @@ export default function CartList({
                       <input
                         type="number"
                         value={price}
-                        aria-label={`Precio unitario de ${item.name}${isWholesale ? " a tarifa mayorista" : ""}`}
+                        aria-label={`Precio ${isBulk ? "por kg" : "unitario"} de ${item.name}${isWholesale ? " a tarifa mayorista" : ""}`}
                         onChange={(e) =>
-                          onUpdateCustomPrice(item.id, e.target.value)
+                          onUpdateCustomPrice(itemKey, e.target.value)
                         }
                         className={`w-24 px-2 py-1 text-right border-b focus:outline-none bg-transparent transition-colors font-medium ${
                           price === 0
@@ -193,12 +212,12 @@ export default function CartList({
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-right">
                     <span className="font-bold text-gray-900 dark:text-slate-50">
-                      ${(price * item.quantity).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      ${(price * saleQuantity).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </span>
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-center">
                     <button
-                      onClick={() => onRemoveFromCart(item.id)}
+                      onClick={() => onRemoveFromCart(itemKey)}
                       className="text-gray-400 hover:text-red-600 transition-colors p-2 rounded-full hover:bg-red-50 dark:hover:bg-red-950/30"
                       title="Eliminar del carrito"
                     >
